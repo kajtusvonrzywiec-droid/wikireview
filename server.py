@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """WSGI pilot: read-only Wikimedia API + authenticated WikiReview actions."""
-import os, json, time, secrets, hmac, html, threading
+import os, json, time, secrets, hmac, html, threading, sys
 import help_wr
 import draft_wr
 import collaboration_wr as collab
 from http.cookies import SimpleCookie
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen, HTTPRedirectHandler, build_opener
 from pathlib import Path
@@ -25,6 +26,22 @@ def oauth_json(path,form=None,token=None):
     data=urlencode(form).encode() if form is not None else None
     if data is not None:headers['Content-Type']='application/x-www-form-urlencoded'
     with build_opener(NoRedirect()).open(Request(OAUTH+path,data=data,headers=headers),timeout=20) as res:return json.load(res)
+
+def oauth_diagnostic(stage, exc):
+    """Emit only a fixed stage, exception type and numeric error codes.
+    Never log exception messages, URLs, user names, tokens or response bodies.
+    """
+    fields = ['WikiReview OAuth diagnostic', 'stage='+stage, 'error='+type(exc).__name__]
+    if isinstance(exc, HTTPError):
+        fields.append('http='+str(int(exc.code)))
+    elif isinstance(exc, URLError):
+        fields.append('network='+type(exc.reason).__name__)
+        errno = getattr(exc.reason, 'errno', None)
+        if type(errno) is int:
+            fields.append('errno='+str(errno))
+    elif stage == 'account-registration' and exc.args and type(exc.args[0]) is int:
+        fields.append('db_code='+str(exc.args[0]))
+    print(' '.join(fields), file=sys.stderr, flush=True)
 
 def check_editor(name):
     users=api({'list':'users','ususers':name,'usprop':'rights|blockinfo'}).get('query',{}).get('users',[])
@@ -71,6 +88,7 @@ class Web:
     def cookie(self,sid):return 'wr_session='+sid+'; Path=/; Secure; HttpOnly; SameSite=Lax'+('' if sid else '; Max-Age=0')
     def __call__(self,e,start):
         path=e.get('PATH_INFO',''); method=e.get('REQUEST_METHOD','GET');q=parse_qs(e.get('QUERY_STRING',''));extra=[]
+        oauth_stage='callback-start'
         def reply(body,status='200 OK',typ='application/json; charset=utf-8'):
             if isinstance(body,dict):body=json.dumps(body,ensure_ascii=False).encode()
             if isinstance(body,str):body=body.encode()
@@ -104,10 +122,19 @@ class Web:
                     self.sessions.pop(sid,None)
                 code=q.get('code',[''])[0]
                 if not code:return fail('Logowanie anulowano.')
+                oauth_stage='token-exchange'
                 token=self.profile('access_token',form={'grant_type':'authorization_code','code':code,'client_id':self.client_id,'client_secret':self.client_secret,'redirect_uri':self.origin+'/oauth/callback'})['access_token']
-                identity=self.profile('resource/profile',token=token);name=identity['username'];uid=int(identity['sub'])
+                oauth_stage='profile-fetch'
+                identity=self.profile('resource/profile',token=token)
+                oauth_stage='identity-validation'
+                name=identity['username'];uid=int(identity['sub'])
                 if uid<=0 or not isinstance(name,str) or not 0<len(name)<=80 or name not in self.allowlist:return fail('Konto nie jest dopuszczone do pilotażu.','403 Forbidden')
-                new=secrets.token_urlsafe(32);is_editor=bool(self.editor(name));help_wr.register(self.store,uid,name,is_editor)
+                new=secrets.token_urlsafe(32)
+                oauth_stage='editor-check'
+                is_editor=bool(self.editor(name))
+                oauth_stage='account-registration'
+                help_wr.register(self.store,uid,name,is_editor)
+                oauth_stage='session-create'
                 with self.lock:self.sessions[new]={'name':name,'uid':uid,'csrf':secrets.token_urlsafe(32),'until':t+28800,'checked':t,'editor':is_editor,'skips':{}}
                 extra.append(('Set-Cookie',self.cookie(new)));return redirect('/')
             if not session or 'uid' not in session:
@@ -209,8 +236,11 @@ class Web:
             return fail('Nie znaleziono.','404 Not Found')
         except (ValueError,TypeError,KeyError) as exc:
             # OAuth errors never expose provider response or secrets.
+            if path=='/oauth/callback':oauth_diagnostic(oauth_stage,exc)
             return fail('Nie udało się zalogować. Spróbuj ponownie.' if path.startswith('/oauth/') else (str(exc) if isinstance(exc,ValueError) else 'Nieprawidłowe dane żądania.'))
-        except Exception:return fail('Usługa chwilowo niedostępna. Spróbuj później.','503 Service Unavailable')
+        except Exception as exc:
+            if path=='/oauth/callback':oauth_diagnostic(oauth_stage,exc)
+            return fail('Usługa chwilowo niedostępna. Spróbuj później.','503 Service Unavailable')
 
 def create_app():
     if not os.environ.get('WIKIREVIEW_CONTACT'):raise RuntimeError('Ustaw WIKIREVIEW_CONTACT.')
