@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """WSGI pilot: read-only Wikimedia API + authenticated WikiReview actions."""
-import os, json, time, secrets, hmac, html, threading, sys, base64
+import os, json, time, secrets, hmac, html, threading, sys, base64, re
 import help_wr
 import draft_wr
 import collaboration_wr as collab
@@ -16,7 +16,7 @@ from similarity_wr import FILTERS as SIMILARITY_FILTERS
 from new_wr import FILTERS as NEW_HISTORY_FILTERS
 
 OAUTH='https://meta.wikimedia.org/w/rest.php/oauth2/'
-OAUTH_SCOPE='mwoauth-authonly'
+OAUTH_SCOPE='basic'
 FIELDS=('search','category','exclude','depth','reason','min_age','size','min_skips','status','tags','quality','history','similarity','new_history')
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
@@ -28,45 +28,91 @@ def oauth_json(path,form=None,token=None):
     if data is not None:headers['Content-Type']='application/x-www-form-urlencoded'
     with build_opener(NoRedirect()).open(Request(OAUTH+path,data=data,headers=headers),timeout=20) as res:return json.load(res)
 
+def oauth_provider_code(obj):
+    """Only public, machine-readable protocol/message keys; no free text."""
+    if not isinstance(obj, dict):
+        return 'unavailable'
+    candidates = [obj.get(k) for k in ('errorKey', 'error', 'code')]
+    error = obj.get('error')
+    if isinstance(error, dict):
+        candidates += [error.get(k) for k in ('errorKey', 'code', 'error')]
+    errors = obj.get('errors')
+    if isinstance(errors, list):
+        for item in errors[:3]:
+            if isinstance(item, dict):
+                candidates += [item.get(k) for k in ('errorKey', 'code')]
+    public_codes = {'access_denied','invalid_token','invalid_client','invalid_grant',
+                    'invalid_scope','insufficient_scope','invalid_request',
+                    'unsupported_grant_type','unauthorized_client','server_error',
+                    'temporarily_unavailable','forbidden','permission-denied',
+                    'readapidenied','notloggedin','badtoken','parameter-validation-failed'}
+    for code in candidates:
+        if isinstance(code,str) and len(code)<=80:
+            if code in public_codes or re.fullmatch(r'(?:rest|mwoauth|mwoauthserver|oauth)-[a-z]+(?:-[a-z]+){0,8}',code):
+                return code
+    return 'unrecognized' if any(v is not None for v in candidates) else 'absent'
+
+
+def oauth_request_hint(exc):
+    """A Wikimedia response request ID for support, never an auth header."""
+    try:
+        if not exc.headers:
+            return 'absent'
+        value = exc.headers.get('X-Request-Id','').strip()
+        if re.fullmatch(r'[0-9a-fA-F]{16,32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}',value):
+            return value
+        return 'unrecognized' if value else 'absent'
+    except Exception:
+        return 'unavailable'
+
+
 def oauth_http_reason(exc):
-    """Classify a bounded error response using fixed, non-sensitive labels."""
+    """Classify a bounded error; never emit body, user details or credentials."""
+    fields = ['trace=v5', 'request_id='+oauth_request_hint(exc)]
     try:
         body = exc.read(16384)
         if not body:
-            return ['format=empty', 'reason=unknown']
-        raw = body.decode('utf-8', errors='replace').lower()
+            return ['format=empty', 'reason=unknown', *fields]
+        raw = body.decode('utf-8', errors='replace')
         fmt = 'text'
+        obj = None
         try:
             obj = json.loads(raw)
             fmt = 'json'
         except (ValueError, TypeError):
-            if '<html' in raw or '<!doctype html' in raw:
+            if '<html' in raw.lower() or '<!doctype html' in raw.lower():
                 fmt = 'html'
+        if isinstance(obj,dict):
+            keys = ('errorKey','error','code','errors','httpCode','httpReason',
+                    'messageTranslations','message','detail','title','status','hint','error_description')
+            fields += ['provider_code='+oauth_provider_code(obj),
+                       'json_fields='+(','.join(k for k in keys if k in obj) or 'other')]
+            if obj.get('httpReason') == 'Forbidden':
+                fields.append('http_reason=Forbidden')
         auth = (exc.headers.get('WWW-Authenticate', '') if exc.headers else '').lower()
-        clues = raw + ' ' + auth
-        # These labels are fixed constants, not extracted response text.
+        clues = raw.lower() + ' ' + auth
         patterns = (
             ('invalid-client', ('client represented by given access token is invalid', 'invalid_client')),
-            ('invalid-user', ('user represented by given access token is invalid',)),
+            ('invalid-user', ('user represented by given access token is invalid','mwoauth-invalid-authorization-invalid-user','user that does not exist here')),
             ('invalid-subject-scope', ('invalid subject scope',)),
-            ('not-approved', ('not yet approved', 'not approved', 'pending approval')),
-            ('insufficient-scope', ('insufficient_scope', 'insufficient scope', 'does not have the required scope')),
-            ('read-denied', ('rest-read-denied', 'readapidenied')),
-            ('permission-denied', ('rest-permission-denied',)),
-            ('revoked-token', ('access token has been revoked', 'token has been revoked')),
-            ('invalid-token', ('invalid_token', 'invalid access token', 'access token could not be verified')),
+            ('not-approved', ('not yet approved','not approved','pending approval','no approved grant','user did not approve')),
+            ('insufficient-scope', ('insufficient_scope','insufficient scope','does not have the required scope')),
+            ('read-denied', ('rest-read-denied','readapidenied')),
+            ('permission-denied', ('rest-permission-denied','permission-denied')),
+            ('revoked-token', ('access token has been revoked','token has been revoked')),
+            ('invalid-token', ('invalid_token','invalid access token','access token could not be verified','jwt is expired','jwt issuer is not configured')),
             ('invalid-grant', ('invalid_grant',)),
-            ('missing-authorization', ('authorization header is missing', 'missing authorization header', 'missing bearer token')),
-            ('user-agent', ('user-agent policy', 'user agent policy', 'user-agent is required', 'please provide a user-agent')),
-            ('access-denied', ('access_denied', 'access denied', 'access to this resource is denied')),
-            ('blocked', ('has been blocked', 'account is blocked', 'ip address is blocked')),
-            ('rate-limited', ('rate limit', 'too many requests')),
+            ('missing-authorization', ('authorization header is missing','missing authorization header','missing bearer token','missing \"authorization\" header')),
+            ('user-agent', ('user-agent policy','user agent policy','user-agent is required','please provide a user-agent')),
+            ('access-denied', ('access_denied','access denied','access to this resource is denied')),
+            ('blocked', ('has been blocked','account is blocked','ip address is blocked')),
+            ('rate-limited', ('rate limit','too many requests')),
             ('forbidden', ('forbidden',)),
         )
         reason = next((name for name, needles in patterns if any(needle in clues for needle in needles)), 'unknown')
-        return ['format='+fmt, 'reason='+reason]
+        return ['format='+fmt, 'reason='+reason, *fields]
     except Exception:
-        return ['format=unavailable', 'reason=unknown']
+        return ['format=unavailable', 'reason=unknown', *fields]
 
 
 def oauth_scope_hint(token):
@@ -90,8 +136,10 @@ def oauth_scope_hint(token):
             return 'unknown'
         if not scopes:
             return 'empty'
-        if set(scopes) in ({OAUTH_SCOPE},{'authonly'}):
+        if set(scopes) in ({'mwoauth-authonly'},{'authonly'}):
             return 'authonly'
+        if set(scopes) in ({'basic'},{'useoauth'}):
+            return 'basic'
         return 'other'
     except Exception:
         return 'unknown'
