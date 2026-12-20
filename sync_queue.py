@@ -4,9 +4,12 @@ A cursor and its queue are published atomically. Full reconciliation remains man
 """
 import argparse, os, time
 from datetime import datetime, timezone
-from app import pending, api, AWARDS
+from app import pending, api
+from signals_wr import AWARDS, visible_category
 from server_store import CentralStore
 from performance_wr import cached_sizes,chunks,METRICS
+
+CATEGORY_SCHEMA=2
 
 def iso(t):return datetime.fromtimestamp(t,timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 def continued(fetch,params,key):
@@ -53,7 +56,7 @@ def incremental_pages(previous,fetch,start,end):
                 requested.add(pid)
                 cur=fresh.setdefault(pid,{'categories':set(),'awards':set()})
                 cur.update({k:v for k,v in p.items() if k!='categories'})
-                cur['categories'].update(c['title'] for c in p.get('categories',[]) if 'hidden' not in c and c['title'] not in AWARDS)
+                cur['categories'].update(c['title'] for c in p.get('categories',[]) if visible_category(c))
                 cur['awards'].update(AWARDS[c['title']] for c in p.get('categories',[]) if c['title'] in AWARDS)
     result={p['pageid']:p for p in previous if p['pageid'] not in requested}
     for pid,p in fresh.items():
@@ -67,7 +70,7 @@ def synchronize(store,fetch=None,archive=False,incremental=False,full_interval=8
         if not acquired:return False
         fetch=fetch or api;started=time.time();old=store.snapshot();prior=old[1] if old else {};state=prior.get('sync',{});mode='full';sensitive=set()
         # Overlap protects timestamp ties and moderate replication delays; periodic full reconciliation protects gaps.
-        if incremental and state.get('cursor') and state.get('full_at') and 0<=started-state['full_at']<full_interval and 0<=started-state['cursor']<full_interval:
+        if incremental and state.get('category_schema')==CATEGORY_SCHEMA and state.get('cursor') and state.get('full_at') and 0<=started-state['full_at']<full_interval and 0<=started-state['cursor']<full_interval:
             try:
                 pages,sensitive=incremental_pages(prior['pages'],fetch,max(0,state['cursor']-120),started);mode='incremental'
             except Exception as exc:
@@ -83,7 +86,7 @@ def synchronize(store,fetch=None,archive=False,incremental=False,full_interval=8
         if include_new:
             from new_wr import pending as new_pending
             extra['new_pages']=new_pending(fetch)
-        store.publish(pages,sizes,state={'cursor':started,'full_at':started if mode=='full' else state['full_at'],'mode':mode,'invalidate':sorted(sensitive),**extra})
+        store.publish(pages,sizes,state={'category_schema':CATEGORY_SCHEMA,'cursor':started,'full_at':started if mode=='full' else state['full_at'],'mode':mode,'invalidate':sorted(sensitive),**extra})
         if archive:
             from statistics_wr import close_verified, record_queue
             close_verified(store,fetch)

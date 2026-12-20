@@ -4,6 +4,11 @@ from datetime import datetime, timezone, timedelta
 from html.parser import HTMLParser
 import re, json
 AWARDS={'Kategoria:Dobre Artykuły':'da','Kategoria:Artykuły na Medal':'anm'}
+def visible_category(item):
+    # formatversion=2 uses booleans; legacy JSON omits false and uses "" for true.
+    # Awards are tracked separately even when hidden, not as topical categories.
+    return item.get('hidden',False) is False and item['title'] not in AWARDS
+
 QUALITY=('', 'awarded','da','anm','none')
 HISTORY=('', '7','30','90','vandalism')
 DEMO_TAGS={'newcomer task':'Zadanie nowicjusza','newcomer task add link':'Zasugerowano edycję: dodanie linków','visualeditor':'Edytor wizualny','mobile edit':'Edycja mobilna','mw-undo':'Anulowanie edycji'}

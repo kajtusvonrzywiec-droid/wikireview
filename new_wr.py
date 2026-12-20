@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 import re
 from live_views import rendered
-from signals_wr import AWARDS
+from signals_wr import AWARDS, visible_category
 KINDS=('new','redirect')
 FILTERS=('', 'deleted','draft','returned','restored','unknown')
 DRAFT_REASONS={'wer':'Problemy z WER','editorial':'Problemy redakcyjne','text':'Problemy z tekstem','future':'Zdarzenie przyszłe','other':'Inny powód'}
@@ -32,7 +32,7 @@ def pending(fetch,limit=None,kind=None):
         for p in d.get('query',{}).get('pages',[]):
             if not p.get('pageid') or p.get('ns')!=0 or 'missing' in p or (p.get('flagged') or {}).get('stable_revid'):continue
             v=result.setdefault(p['pageid'],{'pageid':p['pageid'],'stable':0,'categories':set(),'awards':set()})
-            v['categories'].update(c['title'] for c in p.get('categories',[]) if not c.get('hidden',False) and c['title'] not in AWARDS)
+            v['categories'].update(c['title'] for c in p.get('categories',[]) if visible_category(c))
             v['awards'].update(AWARDS[c['title']] for c in p.get('categories',[]) if c['title'] in AWARDS)
             if p.get('lastrevid'):v.update(title=p['title'],rev=p['lastrevid'],length=p.get('length',0),kind='redirect' if 'redirect' in p else 'new')
             for r in p.get('revisions',[]):

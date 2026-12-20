@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""WikiReview PL 0.3.22 – lokalny prototyp, Python 3.10+."""
+"""WikiReview PL 0.3.23 – lokalny prototyp, Python 3.10+."""
 import argparse
 import errno
 import http.client
@@ -27,7 +27,7 @@ import structure_wr
 import new_wr
 import draft_wr
 import triage_wr
-from signals_wr import AWARDS, QUALITY, HISTORY, DEMO_TAGS, tag_filter, tag_catalog, recent_history, demo_history, quality_matches
+from signals_wr import AWARDS, visible_category, QUALITY, HISTORY, DEMO_TAGS, tag_filter, tag_catalog, recent_history, demo_history, quality_matches
 from live_views import compare as live_compare
 from collections import OrderedDict
 import similarity_wr as similarity_module
@@ -100,7 +100,7 @@ def api(params):
     global API_NEXT
     query = {'action':'query','format':'json','formatversion':2,'maxlag':5,**params}
     if query['action'] not in ('query','parse'):raise ValueError('Tryb tylko do odczytu.')
-    agent = 'WikiReviewPL/0.3.22 (' + os.environ.get('WIKIREVIEW_CONTACT','https://pl.wikipedia.org/wiki/Wikipedia:Kawiarenka') + ')'
+    agent = 'WikiReviewPL/0.3.23 (' + os.environ.get('WIKIREVIEW_CONTACT','https://pl.wikipedia.org/wiki/Wikipedia:Kawiarenka') + ')'
     req = Request(API+'?'+urlencode(query),headers={'User-Agent':agent})
     # Serialise read requests and honour a shared cooldown, including concurrent views.
     with API_LOCK:
@@ -142,7 +142,7 @@ def pending(limit=None, fetch=None):
         for p in data.get('query',{}).get('pages',[]):
             if 'pageid' not in p: continue
             pid=p['pageid']; current=pages.setdefault(pid,{'pageid':pid,'categories':set(),'awards':set()})
-            current['categories'].update(c['title'] for c in p.get('categories',[]) if 'hidden' not in c and c['title'] not in AWARDS)
+            current['categories'].update(c['title'] for c in p.get('categories',[]) if visible_category(c))
             current['awards'].update(AWARDS[c['title']] for c in p.get('categories',[]) if c['title'] in AWARDS)
             for k in ('title','lastrevid','length','flagged'):
                 if k in p: current[k]=p[k]
@@ -666,9 +666,12 @@ class Service:
         if not p['stable']:raise ValueError('Brak wersji przejrzanej.')
         if kind not in ('history','tags'):raise ValueError('Nieznany rodzaj danych.')
         return {kind:self.signals_for(p,kind)}
-    def cats(self,name,depth):
-        key=(category(name),depth); cached=self.cat_cache.get(key)
+    def cats(self,name,depth,cached_only=False):
+        key=(category(name),depth)
+        if depth==0:return {key[0]} if key[0] else set()
+        cached=self.cat_cache.get(key)
         if cached and time.time()-cached[0]<600:return cached[1]
+        if cached_only and not self.demo:return None
         result=demo_desc(name,depth) if self.demo else descendants(name,depth)
         self.cat_cache[key]=(time.time(),result);return result
     def sizes_for(self,pages):
@@ -793,19 +796,20 @@ class Service:
         if not isinstance(filters,list) or not 1<=len(filters)<=10:raise ValueError('Wybierz od 1 do 10 filtrów.')
         countsets=json.loads(val('countsets','[]'))
         if not isinstance(countsets,list) or len(countsets)>30:raise ValueError('Maksymalnie 30 liczników kolejek.')
-        def compile_filter(f):
+        def compile_filter(f,cached_cats=False):
             if not isinstance(f,dict):raise ValueError('Nieprawidłowy filtr.')
             v={k:f.get(k,defaults.get(k,'')) for k in fields}
             if any(not isinstance(x,str) or len(x)>255 for x in v.values()):raise ValueError('Nieprawidłowe kryterium filtra.')
             d=int(v['depth']); reason=filter_reasons(v['reason']); age=int(v['min_age'] or 0); skip=int(v['min_skips'] or 0)
             if not 0<=d<=3 or not 0<=age<=100000 or not 0<=skip<=100000 or v['size'] not in ('','100','500','1000plus') or v['status'] not in ('','none','reported','confirmed','unable') :raise ValueError('Nieprawidłowy filtr.')
-            inc=self.cats(v['category'],d) if v['category'].strip() else None
-            exc=self.cats(v['exclude'],d) if v['exclude'].strip() else set()
+            inc=self.cats(v['category'],d,cached_only=cached_cats) if v['category'].strip() else None
+            exc=self.cats(v['exclude'],d,cached_only=cached_cats) if v['exclude'].strip() else set()
+            if cached_cats and ((v['category'].strip() and inc is None) or exc is None):return None
             if v['quality'] not in QUALITY or v['history'] not in HISTORY or v['similarity'] not in similarity_module.FILTERS or v['new_history'] not in new_wr.FILTERS:raise ValueError('Nieprawidłowy filtr wyróżnień lub historii.')
             return inc,exc,reason,v['search'].casefold(),age,skip,v['size'],v['status'],tag_filter(v['tags']),v['quality'],v['history'],v['similarity'],v['new_history']
         compiled=[compile_filter(f) for f in filters]; counters=[]
         for f in countsets:
-            try:counters.append(compile_filter(f))
+            try:counters.append(compile_filter(f,cached_cats=True))
             except (ValueError,RuntimeError):counters.append(None)
         if not self.demo and any(f and f[6] for f in compiled+counters):self.sizes_for([p for p in pages if p['stable']])
         follows=self.store.follows(actor);fc={f['value'] for f in follows if f['kind']=='category'};fr={problem_reason(f['value']) for f in follows if f['kind']=='reason'}
