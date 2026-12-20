@@ -47,7 +47,8 @@ def recent_history(p,fetch,stamp=None):
     stamp=stamp or datetime.now(timezone.utc);cut=stamp-timedelta(days=90);cursor={};seen=set();found={};complete=False
     for _ in range(3):
         d=fetch({'prop':'revisions','pageids':p['pageid'],'rvstart':stamp.strftime('%Y-%m-%dT%H:%M:%SZ'),'rvend':cut.strftime('%Y-%m-%dT%H:%M:%SZ'),'rvdir':'older','rvlimit':500,'rvprop':'ids|timestamp|tags|comment',**cursor})
-        pages=[x for x in d['query']['pages'] if x.get('pageid')==p['pageid'] and not x.get('missing')]
+        if 'warnings' in d or 'error' in d:raise ValueError('Niepełna historia artykułu.')
+        pages=[x for x in d['query']['pages'] if x.get('pageid')==p['pageid'] and 'missing' not in x]
         if not pages:raise ValueError('Nie można odczytać historii artykułu.')
         for r in pages[0].get('revisions',[]):
             tags=set(r.get('tags',[]));revert=bool(tags&REVERT_TAGS);reverted='mw-reverted' in tags

@@ -17,7 +17,7 @@ except ImportError:
 # Order is FK-safe. Only durable collaboration data, no queue snapshot or caches.
 TABLES=('reports','confirmations','events','follows','skips','personal_queues',
         'daily_stats','stats_meta','help_users','help_requests',
-        'wr_later','wr_expertise','wr_report_owner','triage_events','wr_triage_owner',
+        'wr_later','wr_expertise','wr_expertise_categories','wr_report_owner','triage_events','wr_triage_owner',
         'wr_privacy_redacted','wr_account_aliases')
 DEMO_TABLES=('demo_decisions',)
 MAX_RAW=64*1024*1024 # conservative fail-closed pilot limit; measure before changing
@@ -100,6 +100,7 @@ def decrypt(path,private_path,password):
     obj=json.loads(raw);validate(obj);return obj
 def validate(obj):
     if not isinstance(obj,dict) or obj.get('version')!=1 or type(obj.get('demo')) is not bool:raise ValueError('Nieznana wersja kopii.')
+    if isinstance(obj.get('tables'),dict) and 'wr_expertise_categories' not in obj['tables']:obj['tables']['wr_expertise_categories']=[]
     if set(obj.get('tables',{}))!=set(TABLES+(DEMO_TABLES if obj['demo'] else ())):raise ValueError('Niekompletna kopia.')
     for table,rows in obj['tables'].items():
         if not isinstance(rows,list) or any(not isinstance(r,dict) for r in rows):raise ValueError('Nieprawidłowe rekordy.')

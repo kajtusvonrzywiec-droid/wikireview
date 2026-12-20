@@ -26,7 +26,7 @@ def export_account(store,uid,name,aliases=()):
         if not r:raise ValueError('Nieznane konto.')
         if r['name']!=name:raise ValueError('Nazwa konta uległa zmianie.')
         out={'account':dict(r)}
-        for table in ('wr_later','wr_expertise','help_quota','wr_report_owner','wr_triage_owner','personal_queues','wr_account_aliases'):
+        for table in ('wr_later','wr_expertise','wr_expertise_categories','help_quota','wr_report_owner','wr_triage_owner','personal_queues','wr_account_aliases'):
             if table=='personal_queues' and not getattr(store,'maria',False) and not c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='personal_queues'").fetchone():continue
             out[table]=_rows(c,'SELECT * FROM '+table+' WHERE uid=?',(uid,))
         out['reports']=_rows(c,'SELECT r.* FROM reports r JOIN wr_report_owner o ON o.report_id=r.id WHERE o.uid=?',(uid,))
@@ -72,6 +72,8 @@ def retention(store,apply=False,now=None,limit=250):
         out['expired_sizes']=c.execute('SELECT COUNT(*) AS n FROM revision_sizes WHERE expires<=?',(now.timestamp(),)).fetchone()['n']
         out['expired_pair_cache']=c.execute('SELECT COUNT(*) AS n FROM pair_cache WHERE expires<=?',(now.timestamp(),)).fetchone()['n']
         if apply:
+            from sessions_wr import prune
+            prune(c,now.timestamp())
             c.execute('DELETE FROM help_quota WHERE hour<?',(quota,))
             c.execute('DELETE FROM revision_sizes WHERE expires<=?',(now.timestamp(),))
             c.execute('DELETE FROM pair_cache WHERE expires<=?',(now.timestamp(),))
@@ -93,12 +95,14 @@ def remove_account(store,uid,names,apply=False):
         reactions=_rows(c,'SELECT report_id,actor FROM confirmations WHERE actor IN '+q,names)
         events=c.execute('SELECT COUNT(*) AS n FROM events WHERE actor IN '+q,names).fetchone()['n']
         if apply:
+            from sessions_wr import remove_account as revoke_sessions
+            revoke_sessions(c,uid)
             for rid in ids:c.execute('UPDATE reports SET actor=?,note=? WHERE id=?',(REDACTED,'',rid))
             for row in reactions:_anonymous_confirmation(c,row['report_id'],row['actor'])
             c.execute('UPDATE events SET actor=?,detail=? WHERE actor IN '+q,(REDACTED,'',*names))
             c.execute('DELETE FROM follows WHERE actor IN '+q,names)
             c.execute('DELETE FROM help_requests WHERE sender=? OR recipient=?',(uid,uid))
-            for table in ('wr_later','wr_expertise','help_quota','wr_report_owner','wr_triage_owner','wr_account_aliases','personal_queues','help_users'):
+            for table in ('wr_later','wr_expertise','wr_expertise_categories','help_quota','wr_report_owner','wr_triage_owner','wr_account_aliases','personal_queues','help_users'):
                 if table=='personal_queues' and not getattr(store,'maria',False) and not c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='personal_queues'").fetchone():continue
                 c.execute('DELETE FROM '+table+' WHERE uid=?',(uid,))
     return {'applied':apply,'reports':len(ids),'reactions':len(reactions),'events':events,'notice':'Informacje wpisane przez inne osoby, dane Wikipedii i istniejące kopie zapasowe wymagają odrębnej obsługi.'}

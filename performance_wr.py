@@ -20,7 +20,7 @@ def init_cache(c):
 def chunks(items,n=50):
     items=list(items)
     for i in range(0,len(items),n):yield items[i:i+n]
-def cached_sizes(store,pages,fetch,known=None):
+def cached_sizes(store,pages,fetch,known=None,progress=None):
     # Size only: no article text, author names, or comments on disk. Revalidate daily.
     now=time.time();ids={p['stable'] for p in pages};out={k:v for k,v in (known or {}).items() if k in ids}
     with store.db() as c:
@@ -28,6 +28,7 @@ def cached_sizes(store,pages,fetch,known=None):
         c.execute('DELETE FROM pair_cache WHERE expires<=?',(now,))
         for batch in chunks(ids-set(out),500):
             for r in c.execute('SELECT revision,size FROM revision_sizes WHERE revision IN ('+','.join('?' for _ in batch)+')',batch):out[r['revision']]=r['size']
+    if progress:progress(len(out),len(ids))
     METRICS.add('size_hit',len(out));METRICS.add('size_miss',len(ids-set(out)))
     for batch in chunks(ids-set(out)):
         d=fetch({'prop':'revisions','revids':'|'.join(map(str,batch)),'rvprop':'ids|size'})
@@ -37,6 +38,7 @@ def cached_sizes(store,pages,fetch,known=None):
                 args=[x for k,v in new.items() for x in (k,v,now+86400)]
                 c.execute('INSERT OR IGNORE INTO revision_sizes(revision,size,expires) VALUES '+','.join('(?,?,?)' for _ in new),args)
         out.update(new)
+        if progress:progress(len(out),len(ids))
     return out
 
 def paginate(items,q):
@@ -85,5 +87,6 @@ def invalidate_pages(store,pages):
     with store.db() as c:
         for batch in chunks(pages,500):
             c.execute('DELETE FROM pair_cache WHERE pageid IN ('+','.join('?' for _ in batch)+')',batch)
+            c.execute('DELETE FROM wr_queue_signals WHERE pageid IN ('+','.join('?' for _ in batch)+')',batch)
         # Stable revision sizes are cheap and may have been hidden. Drop the shared size cache conservatively.
         if pages:c.execute('DELETE FROM revision_sizes')

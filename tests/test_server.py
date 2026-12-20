@@ -64,7 +64,9 @@ class ServerTests(unittest.TestCase):
         with self.db.db() as c:c.execute('DELETE FROM queue_snapshot')
         with self.assertRaises(ValueError):SnapshotService(self.db).load()
     def test_rights_rechecked(self):
-        c,t=self.login('A');self.web.sessions[c.split('=',1)[1]]['checked']=time.time()-301;self.web.editor=lambda n:False;self.assertFalse(self.call('/api/config',cookie=c)['body']['can_review']);self.assertEqual(self.call('/api/action','POST',c,t,{'action':'report'})['status'],403)
+        c,t=self.login('A');
+        with self.db.db() as conn:conn.execute('UPDATE wr_sessions SET checked=?',(time.time()-301,))
+        self.web.editor=lambda n:False;self.assertFalse(self.call('/api/config',cookie=c)['body']['can_review']);self.assertEqual(self.call('/api/action','POST',c,t,{'action':'report'})['status'],403)
     def test_read_only_account(self):
         self.web.editor=lambda n:n=='A'
         c,t=self.login('B');self.assertFalse(self.call('/api/config',cookie=c)['body']['can_review'])

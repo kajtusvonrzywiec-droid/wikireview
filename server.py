@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen, HTTPRedirectHandler, build_opener
 from pathlib import Path
 from app import Service, api, REASONS, REVERT_REASONS, ROOT, filter_reasons
 from server_store import CentralStore
+from sessions_wr import Sessions
 from signals_wr import QUALITY,HISTORY,tag_filter
 from similarity_wr import FILTERS as SIMILARITY_FILTERS
 from new_wr import FILTERS as NEW_HISTORY_FILTERS
@@ -23,7 +24,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 
 def oauth_json(path,form=None,token=None):
-    headers={'User-Agent':'WikiReviewPL/0.3.23 ('+os.environ.get('WIKIREVIEW_CONTACT','local test')+')','Accept':'application/json'}
+    headers={'User-Agent':'WikiReviewPL/0.3.24 ('+os.environ.get('WIKIREVIEW_CONTACT','local test')+')','Accept':'application/json'}
     if token:headers['Authorization']='Bearer '+token
     data=urlencode(form).encode() if form is not None else None
     if data is not None:headers['Content-Type']='application/x-www-form-urlencoded'
@@ -184,6 +185,16 @@ class SnapshotService(Service):
                 self.pages=payload['pages'];self.new_available='new_pages' in payload.get('sync',{});self.new_pages=payload.get('sync',{}).get('new_pages',[]);self.new_cache_at=stamp;self.sizes={int(k):v for k,v in payload['sizes'].items()};self.cache_at=stamp;self.limit=None
                 self.retain_keys({(p['pageid'],p['rev'],p['stable']) for p in self.pages+self.new_pages},set(payload.get('sync',{}).get('invalidate',[])))
             return self.pages
+    def shared_signals(self):
+        # Shared in-process read-through snapshot: one bulk ToolsDB read per 15 seconds,
+        # not thousands of lookups or one complete read per individual editor.
+        from queue_signals_wr import records,current_rows
+        with self.signal_lock:
+            cache=getattr(self,'queue_signals_cache',None)
+            if cache and cache[0]==self.cache_at and time.monotonic()-cache[1]<15:return cache[2]
+            value=current_rows(self.pages,records(self.store))
+            self.queue_signals_cache=(self.cache_at,time.monotonic(),value)
+            return value
     def sizes_for(self,pages):
         # Never download all historical revisions in a web request.
         if any(p['stable'] not in self.sizes for p in pages):raise ValueError('Niekompletne dane rozmiarów; filtr dostępny po kolejnej synchronizacji.')
@@ -209,7 +220,7 @@ class Web:
         if u.scheme!='https' or not u.hostname or u.path or u.query or u.fragment or u.username:raise ValueError('WR_ORIGIN musi być dokładnym adresem HTTPS bez końcowego ukośnika.')
         if not client_id or not client_secret or not allowlist:raise ValueError('Wymagane OAuth i lista dopuszczonych kont pilotażu.')
         self.store=store; self.service=SnapshotService(store);self.origin=origin;self.client_id=client_id;self.client_secret=client_secret;self.allowlist=set(allowlist);self.profile=profile;self.editor=editor
-        self.public_help_notes=os.environ.get('WR_PUBLIC_HELP_NOTES')=='1';self.backup_admins=set(os.environ.get('WR_TECH_ADMINS','').split('|'))&self.allowlist;self.sessions={};self.lock=threading.RLock();self.write_lock=threading.Lock()
+        self.public_help_notes=os.environ.get('WR_PUBLIC_HELP_NOTES')=='1';self.backup_admins=set(os.environ.get('WR_TECH_ADMINS','').split('|'))&self.allowlist;self.sessions=Sessions(store);self.lock=threading.RLock();self.write_lock=threading.Lock()
     def cookie(self,sid):return 'wr_session='+sid+'; Path=/; Secure; HttpOnly; SameSite=Lax'+('' if sid else '; Max-Age=0')
     def __call__(self,e,start):
         path=e.get('PATH_INFO',''); method=e.get('REQUEST_METHOD','GET');q=parse_qs(e.get('QUERY_STRING',''));extra=[]
@@ -231,21 +242,16 @@ class Web:
         try:
             c=SimpleCookie();c.load(e.get('HTTP_COOKIE',''));sid=c['wr_session'].value if 'wr_session' in c else ''
             t=time.time()
-            with self.lock:
-                self.sessions={k:v for k,v in self.sessions.items() if v['until']>t};session=self.sessions.get(sid)
+            session=self.sessions.get(sid,t)
+            if session and session['name'] not in self.allowlist:
+                self.sessions.delete(sid);session=None
             if method=='GET' and path=='/healthz':return reply({'ok':True})
             if method=='GET' and path=='/login':
-                state=secrets.token_urlsafe(32);new=secrets.token_urlsafe(32)
-                with self.lock:
-                    if len(self.sessions)>=2000:return fail('Zbyt wiele sesji. Spróbuj później.','503 Service Unavailable')
-                    self.sessions.pop(sid,None);self.sessions[new]={'state':state,'until':t+600}
+                state,new=self.sessions.start(sid,t)
                 extra.append(('Set-Cookie',self.cookie(new)))
                 return redirect(OAUTH+'authorize?'+urlencode({'response_type':'code','client_id':self.client_id,'redirect_uri':self.origin+'/oauth/callback','state':state,'scope':OAUTH_SCOPE}))
             if method=='GET' and path=='/oauth/callback':
-                with self.lock:
-                    session=self.sessions.get(sid)
-                    if not session or not session.get('state') or not hmac.compare_digest(session['state'],q.get('state',[''])[0]):return fail('Nieprawidłowy lub wygasły stan OAuth. Zacznij logowanie ponownie.')
-                    self.sessions.pop(sid,None)
+                if not self.sessions.consume(sid,q.get('state',[''])[0],t):return fail('Nieprawidłowy lub wygasły stan OAuth. Zacznij logowanie ponownie.')
                 code=q.get('code',[''])[0]
                 if not code:return fail('Logowanie anulowano.')
                 oauth_stage='token-exchange'
@@ -255,16 +261,15 @@ class Web:
                 oauth_stage='identity-validation'
                 name=identity['username'];uid=int(identity['sub'])
                 if uid<=0 or not isinstance(name,str) or not 0<len(name)<=80 or name not in self.allowlist:return fail('Konto nie jest dopuszczone do pilotażu.','403 Forbidden')
-                new=secrets.token_urlsafe(32)
                 oauth_stage='editor-check'
                 is_editor=bool(self.editor(name))
                 oauth_stage='account-registration'
                 help_wr.register(self.store,uid,name,is_editor)
                 oauth_stage='session-create'
-                with self.lock:self.sessions[new]={'name':name,'uid':uid,'csrf':secrets.token_urlsafe(32),'until':t+28800,'checked':t,'editor':is_editor,'skips':{}}
+                new=self.sessions.create(uid,name,is_editor,time.time())
                 extra.append(('Set-Cookie',self.cookie(new)));return redirect('/')
             if not session or 'uid' not in session:
-                if path in ('/','/my-help','/new','/later','/my-reports') and method=='GET':return reply('<!doctype html><html lang="pl"><meta charset="utf-8"><title>WikiReview PL</title><link rel="stylesheet" href="/style.css"><main><h1>WikiReview PL 0.3.23 – pilotaż</h1><p>Logowanie tylko dla zaproszonych uczestników. Operacje na zgłoszeniach tylko dla redaktorów. Nie edytujemy Wikipedii.</p><p><a href="/login">Zaloguj przez Wikimedia</a></p><p><a href="/privacy">Prywatność</a> · <a href="/about">O WikiReview</a> · <a href="https://wikitech.wikimedia.org/wiki/Wikitech:Cloud_Services_End_User_Terms_of_use">Warunki Wikimedia Cloud Services</a></p></main>',typ='text/html; charset=utf-8')
+                if path in ('/','/my-help','/new','/later','/my-reports') and method=='GET':return reply('<!doctype html><html lang="pl"><meta charset="utf-8"><title>WikiReview PL</title><link rel="stylesheet" href="/style.css"><main><h1>WikiReview PL 0.3.24 – pilotaż</h1><p>Logowanie tylko dla zaproszonych uczestników. Operacje na zgłoszeniach tylko dla redaktorów. Nie edytujemy Wikipedii.</p><p><a href="/login">Zaloguj przez Wikimedia</a></p><p><a href="/privacy">Prywatność</a> · <a href="/about">O WikiReview</a> · <a href="https://wikitech.wikimedia.org/wiki/Wikitech:Cloud_Services_End_User_Terms_of_use">Warunki Wikimedia Cloud Services</a></p></main>',typ='text/html; charset=utf-8')
                 if path not in ('/style.css','/privacy','/privacy.js','/about','/about.js'):return fail('Zaloguj się przez Wikimedia.','401 Unauthorized')
             if method=='GET' and path=='/about':
                 html=(ROOT/'templates/about.html').read_text(encoding='utf-8')
@@ -281,13 +286,13 @@ class Web:
             if method=='POST':
                 if e.get('HTTP_ORIGIN')!=self.origin or not hmac.compare_digest(e.get('HTTP_X_WIKIREVIEW_TOKEN',''),session['csrf']):return fail('Brak autoryzacji żądania.','403 Forbidden')
                 if path=='/api/logout':
-                    with self.lock:self.sessions.pop(sid,None)
+                    self.sessions.delete(sid)
                     self.service.presence.clear(str(uid))
                     extra.append(('Set-Cookie',self.cookie('')));return reply({'ok':True})
             if path!='/api/help-action' and (t-session['checked']>300 or (method=='POST' and path=='/api/action')):
                 is_editor=bool(self.editor(name))
                 if is_editor!=session['editor']:help_wr.update_editor(self.store,uid,is_editor)
-                session['editor']=is_editor;session['checked']=t
+                session['editor']=is_editor;session['checked']=t;self.sessions.update_rights(sid,is_editor,t)
                 if not is_editor:self.service.presence.clear(str(uid))
             if method=='POST' and path=='/api/action' and not session['editor']:
                 return fail('Operacja dostępna tylko dla redaktorów.','403 Forbidden')
@@ -318,7 +323,19 @@ class Web:
                 if path=='/api/dashboard':
                     from statistics_wr import dashboard
                     return reply({**dashboard(self.service,q),'my_help_count':help_wr.mine(self.store,str(uid))})
-                if path=='/api/pages':return reply(self.service.get(q,help_uid=uid))
+                if path=='/api/sync-progress':
+                    from queue_signals_wr import get_status
+                    try:pages=self.service.load()
+                    except ValueError:pages=[]
+                    signals=self.service.shared_signals()
+                    return reply({'queue':get_status(self.store,'queue-progress'),'snapshot_at':self.service.cache_at or None,
+                                  'sizes_done':sum(p['stable'] in self.service.sizes for p in pages),'sizes_total':len(pages),
+                                  'signals':{'total':len(pages),'tags':len(signals['tags']),'history':sum(v.get('complete') is True for v in signals['history'].values()),'job':get_status(self.store,'signals-progress')}})
+                if path=='/api/pages':
+                    skipped=self.sessions.skipped(sid);q['skipped_keys']=[','.join(':'.join(map(str,k)) for k in skipped)]
+                    result=self.service.get(q,help_uid=uid)
+                    for p in result['pages']:p['personal_skipped']=(p['pageid'],p['rev'],p['stable']) in skipped
+                    return reply(result)
                 if path=='/api/help-users':
                     if not session['editor']:return fail('Operacja dostępna tylko dla redaktorów.','403 Forbidden')
                     return reply({'users':self.service.help_candidates(uid,q,self.allowlist)})
@@ -326,7 +343,10 @@ class Web:
                     try:self.service.load()
                     except ValueError:pass # private history remains available without a snapshot
                     return reply(self.service.personal(q,uid,name))
-                if path=='/api/expertise':return reply({'topics':collab.expertise(self.store,str(uid)),'catalog':{k:v[0] for k,v in collab.TOPICS.items()}})
+                if path=='/api/expertise-categories':
+                    if not session['editor']:return fail('Operacja dostępna tylko dla redaktorów.','403 Forbidden')
+                    return reply(self.service.expertise_catalog(q))
+                if path=='/api/expertise':return reply({'topics':collab.expertise(self.store,str(uid)),'catalog':{k:v[0] for k,v in collab.TOPICS.items()},'categories':collab.expertise_categories(self.store,str(uid))})
                 if path=='/api/structure':self.service.load();return reply(self.service.structure(q))
                 if path=='/api/report-events':return reply({'events':self.store.report_events(int(q.get('id',['0'])[0]))})
                 if path=='/api/tags':return reply(self.service.tags_catalog())
@@ -341,15 +361,15 @@ class Web:
                 data=read()
                 # Presence is an in-memory signal, never occupies the database write lock.
                 if path=='/api/collaboration':
-                    if data.get('action')=='expertise':
-                        is_editor=bool(self.editor(name));session['editor']=is_editor;session['checked']=t;help_wr.update_editor(self.store,uid,is_editor)
+                    if data.get('action') in ('expertise','expertise_category'):
+                        is_editor=bool(self.editor(name));session['editor']=is_editor;session['checked']=t;self.sessions.update_rights(sid,is_editor,t);help_wr.update_editor(self.store,uid,is_editor)
                     return reply(self.service.collaboration(data,uid,name,session['editor']))
                 with self.write_lock:
                     if path=='/api/help-action':
                         if data.get('action') in ('help_invite','help_cancel'):
                             is_editor=bool(self.editor(name))
                             if is_editor!=session['editor']:help_wr.update_editor(self.store,uid,is_editor)
-                            session['editor']=is_editor;session['checked']=t
+                            session['editor']=is_editor;session['checked']=t;self.sessions.update_rights(sid,is_editor,t)
                         return reply(help_wr.change(self.store,str(uid),data,session['editor'],self.allowlist,public_notes=self.public_help_notes))
                     if path=='/api/presets':return reply(self.store.save_presets(uid,data.get('version'),validate_presets(data.get('items'))))
                     if path=='/api/action':
@@ -358,12 +378,11 @@ class Web:
                         self.service.load()
                         key=tuple(data.get(k) for k in ('pageid','rev','stable'))
                         if action in ('skip','undo_skip','report') and (any(type(k) is not int for k in key) or key[0]<=0 or key[1]<=0 or key[2]<0):raise ValueError('Niepoprawny identyfikator wersji.')
-                        skips=session['skips'];session['skips']=skips={k:v for k,v in skips.items() if v>t}
-                        if action=='skip' and key in skips:raise ValueError('Już pominięto tę wersję w tej sesji.')
-                        result=self.service.post(data,uid)
-                        if action=='skip':skips[key]=session['until']
-                        if action=='undo_skip':skips.pop(key,None)
-                        return reply(result)
+                        if action=='skip':
+                            self.service.page_for({k:[str(v)] for k,v in zip(('pageid','rev','stable'),key)})
+                            return reply(self.sessions.skip(sid,key))
+                        if action=='undo_skip':return reply(self.sessions.skip(sid,key,undo=True))
+                        return reply(self.service.post(data,uid))
             return fail('Nie znaleziono.','404 Not Found')
         except (ValueError,TypeError,KeyError) as exc:
             # OAuth errors never expose provider response or secrets.

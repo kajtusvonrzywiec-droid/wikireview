@@ -33,11 +33,13 @@ def init(c,maria=False):
     for sql in (
       "CREATE TABLE IF NOT EXISTS wr_later(uid VARCHAR(80) NOT NULL,pageid BIGINT NOT NULL,rev BIGINT NOT NULL,stable BIGINT NOT NULL,kind VARCHAR(16) NOT NULL,created VARCHAR(32) NOT NULL,PRIMARY KEY(uid,pageid))",
       "CREATE TABLE IF NOT EXISTS wr_expertise(uid VARCHAR(80) PRIMARY KEY,topics TEXT NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS wr_expertise_categories(uid VARCHAR(80) NOT NULL,category VARCHAR(270) NOT NULL,PRIMARY KEY(uid,category))",
       "CREATE TABLE IF NOT EXISTS wr_report_owner(report_id BIGINT PRIMARY KEY,uid VARCHAR(80) NOT NULL)",
       "CREATE TABLE IF NOT EXISTS wr_triage_owner(pageid BIGINT NOT NULL,rev BIGINT NOT NULL,action VARCHAR(16) NOT NULL,demo INTEGER NOT NULL,uid VARCHAR(80) NOT NULL,PRIMARY KEY(pageid,rev,action,demo))",
     ):c.execute(sql+(' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin' if maria else ''))
     for sql in (
       'CREATE INDEX IF NOT EXISTS wr_later_created ON wr_later(uid,created)',
+      'CREATE INDEX IF NOT EXISTS wr_expertise_category ON wr_expertise_categories(category,uid)',
       'CREATE INDEX IF NOT EXISTS wr_own_report ON wr_report_owner(uid,report_id)',
       'CREATE INDEX IF NOT EXISTS wr_own_triage ON wr_triage_owner(uid,demo)',
       'CREATE INDEX IF NOT EXISTS wr_reports_actor ON reports(actor,id)',
@@ -71,13 +73,39 @@ def expertise(store,uid):
     return json.loads(r['topics']) if r else []
 
 def set_expertise(store,uid,topics):
-    if not isinstance(topics,list) or len(topics)>8 or any(not isinstance(x,str) or x not in TOPICS for x in topics) or len(set(topics))!=len(topics):raise ValueError('Wybierz maksymalnie 8 obszarów.')
+    if not isinstance(topics,list) or any(not isinstance(x,str) or x not in TOPICS for x in topics) or len(set(topics))!=len(topics):raise ValueError('Nieprawidłowe obszary zainteresowań.')
     with store.db() as c:
         c.execute('BEGIN IMMEDIATE')
         if not c.execute('SELECT uid FROM help_users WHERE uid=?'+(' FOR UPDATE' if getattr(store,'maria',False) else ''),(uid,)).fetchone():raise ValueError('Nieznane konto.')
         c.execute('DELETE FROM wr_expertise WHERE uid=?',(uid,))
         if topics:c.execute('INSERT INTO wr_expertise(uid,topics) VALUES(?,?)',(uid,json.dumps(topics)))
     return {'topics':topics}
+
+def expertise_categories(store,uid):
+    with store.db() as c:return [r['category'] for r in c.execute('SELECT category FROM wr_expertise_categories WHERE uid=? ORDER BY category',(uid,))]
+
+def valid_category(title):
+    return isinstance(title,str) and title.startswith('Kategoria:') and 10<=len(title)<=270 and len(title.removeprefix('Kategoria:').encode('utf-8'))<=255 and not any(ord(ch)<32 or ch in '[]{}|<>#' for ch in title)
+
+def edit_expertise_category(store,uid,title,enabled):
+    if not valid_category(title) or type(enabled) is not bool:raise ValueError('Nieprawidłowa kategoria.')
+    with store.db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        if not c.execute('SELECT uid FROM help_users WHERE uid=?'+(' FOR UPDATE' if getattr(store,'maria',False) else ''),(uid,)).fetchone():raise ValueError('Nieznane konto.')
+        if enabled:c.execute('INSERT OR IGNORE INTO wr_expertise_categories(uid,category) VALUES(?,?)',(uid,title))
+        else:c.execute('DELETE FROM wr_expertise_categories WHERE uid=? AND category=?',(uid,title))
+    return {'ok':True,'category':title,'enabled':enabled}
+
+def category_catalog(fetch,prefix='',parent='',cursor=''):
+    if not isinstance(prefix,str) or len(prefix)>255 or not isinstance(cursor,str) or len(cursor)>1024 or (parent and not valid_category(parent)):raise ValueError('Nieprawidłowe wyszukiwanie kategorii.')
+    key='cmcontinue' if parent else 'accontinue'
+    args={'list':'categorymembers','cmtitle':parent,'cmtype':'subcat','cmlimit':50} if parent else {'list':'allcategories','acprefix':prefix.replace(' ','_'),'aclimit':50}
+    if cursor:args.update({'continue':'-||',key:cursor})
+    d=fetch(args);rows=d.get('query',{}).get(args['list'])
+    if not isinstance(rows,list):raise ValueError('Nie można pobrać kategorii.')
+    if parent:titles=[r.get('title','') for r in rows]
+    else:titles=['Kategoria:'+str(r.get('category',r.get('*',''))).replace('_',' ') for r in rows]
+    return {'categories':list(dict.fromkeys(t for t in titles if valid_category(t))),'next':d.get('continue',{}).get(key,'')}
 
 def matched_topics(categories):
     # Prefix of a category word, no guesses about individual users or external requests.
@@ -93,9 +121,16 @@ def suggested_users(store,uid,query='',allowed=None,categories=()):
         if not allowed:return []
         sql+=' AND u.name IN ('+','.join('?' for _ in allowed)+')';args.extend(sorted(allowed))
     wanted=matched_topics(categories)
-    with store.db() as c:rows=[dict(r) for r in c.execute(sql+' ORDER BY u.name,u.uid',tuple(args))]
+    with store.db() as c:
+        rows=[dict(r) for r in c.execute(sql+' ORDER BY u.name,u.uid',tuple(args))]
+        # Exact category matches supplement the legacy broad topics; no category tree expansion per request.
+        matches={}
+        from performance_wr import chunks
+        for batch in chunks(set(categories),100):
+            for row in c.execute('SELECT uid,category FROM wr_expertise_categories WHERE category IN ('+','.join('?' for _ in batch)+')',batch):
+                matches.setdefault(str(row['uid']),[]).append(row['category'].removeprefix('Kategoria:'))
     for r in rows:
-        keys=json.loads(r.pop('topics') or '[]');r['topics']=[TOPICS[k][0] for k in keys if k in TOPICS];r['matches']=[TOPICS[k][0] for k in keys if k in wanted]
+        keys=json.loads(r.pop('topics') or '[]');r['topics']=[TOPICS[k][0] for k in keys if k in TOPICS];r['matches']=[TOPICS[k][0] for k in keys if k in wanted]+sorted(matches.get(str(r['uid']),[]))
     rows.sort(key=lambda r:-len(r['matches']))
     return rows[:15]
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""WikiReview PL 0.3.23 – lokalny prototyp, Python 3.10+."""
+"""WikiReview PL 0.3.24 – lokalny prototyp, Python 3.10+."""
 import argparse
 import errno
 import http.client
@@ -100,7 +100,7 @@ def api(params):
     global API_NEXT
     query = {'action':'query','format':'json','formatversion':2,'maxlag':5,**params}
     if query['action'] not in ('query','parse'):raise ValueError('Tryb tylko do odczytu.')
-    agent = 'WikiReviewPL/0.3.23 (' + os.environ.get('WIKIREVIEW_CONTACT','https://pl.wikipedia.org/wiki/Wikipedia:Kawiarenka') + ')'
+    agent = 'WikiReviewPL/0.3.24 (' + os.environ.get('WIKIREVIEW_CONTACT','https://pl.wikipedia.org/wiki/Wikipedia:Kawiarenka') + ')'
     req = Request(API+'?'+urlencode(query),headers={'User-Agent':agent})
     # Serialise read requests and honour a shared cooldown, including concurrent views.
     with API_LOCK:
@@ -131,7 +131,7 @@ def api(params):
             print(f'API: przerwane zapytanie lub chwilowe ograniczenie. Ponowienie {attempt+1}/{API_RETRIES} za {int(delay+0.999)} s.',flush=True)
 
 
-def pending(limit=None, fetch=None):
+def pending(limit=None, fetch=None, progress=None):
     live = fetch is None
     fetch=fetch or api
     # Generator continuation and property continuation can arrive independently.
@@ -147,6 +147,7 @@ def pending(limit=None, fetch=None):
             for k in ('title','lastrevid','length','flagged'):
                 if k in p: current[k]=p[k]
         batches+=1
+        if progress and (batches==1 or batches%10==0 or not data.get('continue')):progress(len(pages))
         if live and (batches==1 or batches%10==0 or not data.get('continue')):
             print(f'Kolejka: pobrano {len(pages)} pozycji, odpowiedzi API: {batches}.',flush=True)
         cursor=data.get('continue',{})
@@ -261,6 +262,10 @@ class Store:
             collab.init(c)
             import privacy_wr
             privacy_wr.init(c)
+            import sessions_wr
+            sessions_wr.init(c)
+            import queue_signals_wr
+            queue_signals_wr.init(c)
     @contextmanager
     def db(self):
         c=sqlite3.connect(self.path,timeout=10); c.row_factory=sqlite3.Row; c.execute('PRAGMA foreign_keys=ON')
@@ -624,10 +629,17 @@ class Service:
             if data.get('enabled') is True:
                 _,p=self.page_for({k:[str(data.get(k,0))] for k in ('pageid','rev','stable')})
             return collab.edit_later(self.store,uid,data,p)
-        if action=='expertise':
+        if action in ('expertise','expertise_category'):
             if not editor:raise ValueError('Specjalizacje są dostępne dla redaktorów.')
+            if action=='expertise_category':return collab.edit_expertise_category(self.store,uid,data.get('category'),data.get('enabled'))
             return collab.set_expertise(self.store,uid,data.get('topics'))
         raise ValueError('Nieznana czynność.')
+    def expertise_catalog(self,q):
+        prefix=q.get('prefix',[''])[0];parent=q.get('parent',[''])[0];cursor=q.get('cursor',[''])[0]
+        if self.demo:
+            cats=DEMO_TREE.get(parent,[]) if parent else sorted(set(DEMO_TREE)|{c for p in DEMO for c in p['categories']}|{c for cs in DEMO_TREE.values() for c in cs})
+            return {'categories':[c for c in cats if c.removeprefix('Kategoria:').casefold().startswith(prefix.casefold())],'next':''}
+        return collab.category_catalog(api,prefix,parent,cursor)
     def tags_catalog(self):
         if self.demo:return {'tags':DEMO_TAGS}
         with self.signal_lock:
@@ -822,6 +834,9 @@ class Service:
         cats_suggestions=set();signal_budget=12;partial_signals=False;unknown_counts=set();awards={'da':0,'anm':0};award_unknown=False
         if self.demo:cats_suggestions.update(DEMO_TREE);cats_suggestions.update(c for cs in DEMO_TREE.values() for c in cs)
         similarity_results=self.similarity_cache.snapshot()
+        central_signals=None
+        if getattr(self,'central',False) and any(f and (f[8] or f[10]) for f in compiled+counters):
+            central_signals=self.shared_signals()
         with self.new_history_lock:new_history_results=dict(self.new_history_cache)
         for p in pages:
             key=(p['pageid'],p['rev'],p['stable']);cats=set(p['categories']);cats_suggestions.update(cats);reports=list(bykey.get(key,[]));
@@ -847,8 +862,8 @@ class Service:
                 if not quality_matches(p.get('quality'),quality):return False
                 for kind,criterion in (('tags',tags),('history',history)):
                     if not criterion:continue
-                    value=self.signals_for(p,kind,False)
-                    if value is None and fetch_allowed and signal_budget>0:
+                    value=central_signals[kind].get(key) if central_signals is not None else self.signals_for(p,kind,False)
+                    if central_signals is None and value is None and fetch_allowed and signal_budget>0:
                         signal_budget-=1
                         try:value=self.signals_for(p,kind)
                         except Exception:value=None
@@ -982,11 +997,12 @@ def handler(service):
                     q=parse_qs(url.query);uid=help_wr.local_uid(q.get('actor',[''])[0])
                     if not uid or uid=='local-reader':raise ValueError('Operacja dostępna tylko dla redaktorów.')
                     return self.send({'users':service.help_candidates(uid,q)})
+                if url.path=='/api/expertise-categories':return self.send(service.expertise_catalog(parse_qs(url.query)))
                 if url.path in ('/api/my-reports','/api/expertise'):
                     q=parse_qs(url.query);name=q.get('actor',['Redaktor A'])[0];uid=help_wr.local_uid(name)
                     if not uid:raise ValueError('Nieznany profil.')
                     if url.path=='/api/my-reports':return self.send(service.personal(q,uid,name))
-                    return self.send({'topics':collab.expertise(service.store,uid),'catalog':{k:v[0] for k,v in collab.TOPICS.items()}})
+                    return self.send({'topics':collab.expertise(service.store,uid),'catalog':{k:v[0] for k,v in collab.TOPICS.items()},'categories':collab.expertise_categories(service.store,uid)})
                 if url.path=='/api/structure':return self.send(service.structure(parse_qs(url.query)))
                 if url.path=='/api/report-events':return self.send({'events':service.store.report_events(int(parse_qs(url.query).get('id',['0'])[0]))})
                 if url.path=='/api/tags':return self.send(service.tags_catalog())

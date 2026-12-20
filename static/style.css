@@ -165,3 +165,13 @@ img.rich-change-old,img.rich-change-new{outline-width:3px}
 .dark .rich-document th,.dark .rich-block th,.dark .rich-kind-infobox,.dark .rich-kind-navbox,.dark .rich-kind-notice,.dark .rich-document figure,.dark .rich-block figure,.dark .rich-kind-thumb{background:#30343a;color:#e6e6e6}
 .dark .rich-link{color:#9cbcff}.dark .rich-fragment-label{color:#b7bcc4}
 @media(max-width:700px){.rich-columns{gap:4px;overflow-x:auto;grid-template-columns:repeat(2,minmax(220px,1fr))}.rich-document,.rich-block{font-size:14px;padding:6px}.rich-document .rich-kind-infobox{float:none;margin:5px 0}}
+
+/* Independent article viewport; scrolling outside still moves the entire queue. */
+#pages .comparison-scroll{max-height:clamp(210px,52vh,760px);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;outline-offset:3px}
+#pages .comparison-scroll:focus-visible{outline:2px solid #36c}
+.expertise-dialog{width:min(740px,calc(100% - 24px))}
+.expertise-list{max-height:38vh;overflow:auto;overscroll-behavior:contain;border:1px solid #c8ccd1;padding:5px}
+.expertise-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 3px;border-bottom:1px solid #eaecf0;overflow-wrap:anywhere}
+.expertise-row label{flex:1;min-width:0}.expertise-row button{white-space:nowrap;flex-shrink:0}.expertise-dialog .actions{justify-content:flex-start}.expertise-dialog input[type=search]{flex:1;min-width:150px}
+.sync-progress summary{cursor:pointer;font-weight:600}.sync-progress-row{margin:.5rem 0}.sync-progress-label{display:flex;justify-content:space-between;gap:1rem;font-size:13px}.sync-progress-row progress{display:block;width:100%;height:10px;accent-color:#36c}.sync-progress p{margin:5px 0}
+#account-name{font-size:13px;overflow-wrap:anywhere}

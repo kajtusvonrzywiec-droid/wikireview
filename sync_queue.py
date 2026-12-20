@@ -8,6 +8,7 @@ from app import pending, api
 from signals_wr import AWARDS, visible_category
 from server_store import CentralStore
 from performance_wr import cached_sizes,chunks,METRICS
+from queue_signals_wr import put_status
 
 CATEGORY_SCHEMA=2
 
@@ -69,30 +70,43 @@ def synchronize(store,fetch=None,archive=False,incremental=False,full_interval=8
     with store.sync_lock() as acquired:
         if not acquired:return False
         fetch=fetch or api;started=time.time();old=store.snapshot();prior=old[1] if old else {};state=prior.get('sync',{});mode='full';sensitive=set()
-        # Overlap protects timestamp ties and moderate replication delays; periodic full reconciliation protects gaps.
-        if incremental and state.get('category_schema')==CATEGORY_SCHEMA and state.get('cursor') and state.get('full_at') and 0<=started-state['full_at']<full_interval and 0<=started-state['cursor']<full_interval:
-            try:
-                pages,sensitive=incremental_pages(prior['pages'],fetch,max(0,state['cursor']-120),started);mode='incremental'
-            except Exception as exc:
-                print('WikiReview: przyrost niekompletny; wykonuję pełną synchronizację.',flush=True)
-                pages=pending(fetch=fetch);sensitive={p['pageid'] for p in prior.get('pages',[])}
-        else:pages=pending(fetch=fetch)
-        # Metadata only; stable size is reused across snapshots and expires independently.
-        if sensitive:
-            from performance_wr import invalidate_pages
-            invalidate_pages(store,sensitive)
-        sizes=cached_sizes(store,pages,fetch)
-        extra={}
-        if include_new:
-            from new_wr import pending as new_pending
-            extra['new_pages']=new_pending(fetch)
-        store.publish(pages,sizes,state={'category_schema':CATEGORY_SCHEMA,'cursor':started,'full_at':started if mode=='full' else state['full_at'],'mode':mode,'invalidate':sorted(sensitive),**extra})
-        if archive:
-            from statistics_wr import close_verified, record_queue
-            close_verified(store,fetch)
-            record_queue(store,pages+extra.get('new_pages',[]),include_new=include_new)
-        METRICS.add('sync_'+mode);print(f'WikiReview: zapisano migawkę {mode} ({len(pages)} artykułów).',flush=True)
-        return True
+        status={'state':'running','phase':'queue','queue_done':0,'queue_total':None,'sizes_done':0,'sizes_total':None,'started':started}
+        def report(**kwargs):
+            status.update(kwargs);put_status(store,'queue-progress',status)
+        def queue_progress(n):report(queue_done=n)
+        def size_progress(n,total):report(sizes_done=n,sizes_total=total)
+        report()
+        published=False
+        try:
+            # Overlap protects timestamp ties and moderate replication delays; periodic full reconciliation protects gaps.
+            if incremental and state.get('category_schema')==CATEGORY_SCHEMA and state.get('cursor') and state.get('full_at') and 0<=started-state['full_at']<full_interval and 0<=started-state['cursor']<full_interval:
+                try:
+                    pages,sensitive=incremental_pages(prior['pages'],fetch,max(0,state['cursor']-120),started);mode='incremental'
+                except Exception as exc:
+                    print('WikiReview: przyrost niekompletny; wykonuję pełną synchronizację.',flush=True)
+                    pages=pending(fetch=fetch,progress=queue_progress);sensitive={p['pageid'] for p in prior.get('pages',[])}
+            else:pages=pending(fetch=fetch,progress=queue_progress)
+            # Metadata only; stable size is reused across snapshots and expires independently.
+            if sensitive:
+                from performance_wr import invalidate_pages
+                invalidate_pages(store,sensitive)
+            report(phase="sizes",queue_done=len(pages),queue_total=len(pages))
+            sizes=cached_sizes(store,pages,fetch,progress=size_progress)
+            extra={}
+            if include_new:
+                from new_wr import pending as new_pending
+                extra['new_pages']=new_pending(fetch)
+            store.publish(pages,sizes,state={'category_schema':CATEGORY_SCHEMA,'cursor':started,'full_at':started if mode=='full' else state['full_at'],'mode':mode,'invalidate':sorted(sensitive),**extra})
+            published=True
+            report(state='idle',phase='done',snapshot_at=store.snapshot_stamp())
+            if archive:
+                from statistics_wr import close_verified, record_queue
+                close_verified(store,fetch)
+                record_queue(store,pages+extra.get('new_pages',[]),include_new=include_new)
+            METRICS.add('sync_'+mode);print(f'WikiReview: zapisano migawkę {mode} ({len(pages)} artykułów).',flush=True)
+            return True
+        except Exception:
+            report(state='idle' if published else 'error',archive_error=published);raise
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--sqlite');p.add_argument('--include-new',action='store_true',help='Włącz pełną synchronizację nowych stron (pilotaż).');p.add_argument('--incremental',action='store_true',help='Eksperymentalna synchronizacja przyrostowa, z pełną kontrolą co 24 h.');p.add_argument('--full-interval',type=int,default=86400);a=p.parse_args()
     if not os.environ.get('WIKIREVIEW_CONTACT'):p.error('Ustaw WIKIREVIEW_CONTACT (publiczny kontakt do opiekuna narzędzia).')

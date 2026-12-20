@@ -47,6 +47,8 @@ class CentralStore(Store):
         if not self.maria:
             super().__init__(path)
             with self.db() as c:c.executescript(EXTRA)
+            import sessions_wr
+            with self.db() as c:sessions_wr.init(c)
         else:
             self.name=os.environ['WR_DB_NAME']
             with self.db() as c:
@@ -62,6 +64,10 @@ class CentralStore(Store):
                 collab.init(c,maria=True)
                 import privacy_wr
                 privacy_wr.init(c,maria=True)
+                import sessions_wr
+                sessions_wr.init(c,maria=True)
+                import queue_signals_wr
+                queue_signals_wr.init(c,maria=True)
     @contextmanager
     def db(self):
         if not self.maria:
@@ -89,18 +95,19 @@ class CentralStore(Store):
     def publish(self,pages,sizes,stamp=None,state=None):
         with self.db() as c:c.execute('INSERT INTO queue_snapshot(id,stamp,payload) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET stamp=excluded.stamp,payload=excluded.payload',(time.time() if stamp is None else stamp,json.dumps({'pages':pages,'sizes':sizes,**({'sync':state} if state else {})},ensure_ascii=False,separators=(',',':'))))
     @contextmanager
-    def sync_lock(self):
+    def sync_lock(self,job="queue"):
+        if job not in ("queue","signals"):raise ValueError("Nieznany rodzaj blokady.")
         if self.maria:
             with self.db() as c:
                 import hashlib
-                lockname='wr_sync_'+hashlib.sha256(self.name.encode()).hexdigest()[:40]
+                lockname=('wr_sync_' if job=='queue' else 'wr_signals_')+hashlib.sha256(self.name.encode()).hexdigest()[:40]
                 acquired=c.execute('SELECT GET_LOCK(?,0) AS ok',(lockname,)).fetchone()['ok']==1
                 try:yield acquired
                 finally:
                     if acquired:c.execute('SELECT RELEASE_LOCK(?)',(lockname,))
         else:
             # Cross-process local lock; released by OS even after a crash.
-            lockfile=str(self.path)+'.sync.lock'
+            lockfile=str(self.path)+('.sync.lock' if job=='queue' else '.signals.lock')
             with open(lockfile,'a+b') as handle:
                 handle.seek(0,2)
                 if not handle.tell():handle.write(b'0');handle.flush()
