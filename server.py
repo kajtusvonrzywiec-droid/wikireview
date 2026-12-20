@@ -16,6 +16,7 @@ from similarity_wr import FILTERS as SIMILARITY_FILTERS
 from new_wr import FILTERS as NEW_HISTORY_FILTERS
 
 OAUTH='https://meta.wikimedia.org/w/rest.php/oauth2/'
+OAUTH_PROFILE='https://pl.wikipedia.org/w/rest.php/oauth2/resource/profile'
 OAUTH_SCOPE='basic'
 FIELDS=('search','category','exclude','depth','reason','min_age','size','min_skips','status','tags','quality','history','similarity','new_history')
 class NoRedirect(HTTPRedirectHandler):
@@ -26,7 +27,8 @@ def oauth_json(path,form=None,token=None):
     if token:headers['Authorization']='Bearer '+token
     data=urlencode(form).encode() if form is not None else None
     if data is not None:headers['Content-Type']='application/x-www-form-urlencoded'
-    with build_opener(NoRedirect()).open(Request(OAUTH+path,data=data,headers=headers),timeout=20) as res:return json.load(res)
+    url=OAUTH_PROFILE if path=='resource/profile' else OAUTH+path
+    with build_opener(NoRedirect()).open(Request(url,data=data,headers=headers),timeout=20) as res:return json.load(res)
 
 def oauth_provider_code(obj):
     """Only public, machine-readable protocol/message keys; no free text."""
@@ -68,7 +70,7 @@ def oauth_request_hint(exc):
 
 def oauth_http_reason(exc):
     """Classify a bounded error; never emit body, user details or credentials."""
-    fields = ['trace=v5', 'request_id='+oauth_request_hint(exc)]
+    fields = ['trace=v6', 'request_id='+oauth_request_hint(exc)]
     try:
         body = exc.read(16384)
         if not body:
@@ -92,6 +94,7 @@ def oauth_http_reason(exc):
         auth = (exc.headers.get('WWW-Authenticate', '') if exc.headers else '').lower()
         clues = raw.lower() + ' ' + auth
         patterns = (
+            ('wrong-wiki', ('mwoauth-invalid-authorization-wrong-wiki',)),
             ('invalid-client', ('client represented by given access token is invalid', 'invalid_client')),
             ('invalid-user', ('user represented by given access token is invalid','mwoauth-invalid-authorization-invalid-user','user that does not exist here')),
             ('invalid-subject-scope', ('invalid subject scope',)),
