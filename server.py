@@ -27,13 +27,54 @@ def oauth_json(path,form=None,token=None):
     if data is not None:headers['Content-Type']='application/x-www-form-urlencoded'
     with build_opener(NoRedirect()).open(Request(OAUTH+path,data=data,headers=headers),timeout=20) as res:return json.load(res)
 
+def oauth_http_reason(exc):
+    """Classify a bounded error response using fixed, non-sensitive labels."""
+    try:
+        body = exc.read(16384)
+        if not body:
+            return ['format=empty', 'reason=unknown']
+        raw = body.decode('utf-8', errors='replace').lower()
+        fmt = 'text'
+        try:
+            obj = json.loads(raw)
+            fmt = 'json'
+        except (ValueError, TypeError):
+            if '<html' in raw or '<!doctype html' in raw:
+                fmt = 'html'
+        auth = (exc.headers.get('WWW-Authenticate', '') if exc.headers else '').lower()
+        clues = raw + ' ' + auth
+        # These labels are fixed constants, not extracted response text.
+        patterns = (
+            ('invalid-client', ('client represented by given access token is invalid', 'invalid_client')),
+            ('invalid-user', ('user represented by given access token is invalid',)),
+            ('invalid-subject-scope', ('invalid subject scope',)),
+            ('not-approved', ('not yet approved', 'not approved', 'pending approval')),
+            ('insufficient-scope', ('insufficient_scope', 'insufficient scope', 'does not have the required scope')),
+            ('revoked-token', ('access token has been revoked', 'token has been revoked')),
+            ('invalid-token', ('invalid_token', 'invalid access token', 'access token could not be verified')),
+            ('invalid-grant', ('invalid_grant',)),
+            ('missing-authorization', ('authorization header is missing', 'missing authorization header', 'missing bearer token')),
+            ('user-agent', ('user-agent policy', 'user agent policy', 'user-agent is required', 'please provide a user-agent')),
+            ('access-denied', ('access_denied', 'access denied', 'access to this resource is denied')),
+            ('blocked', ('has been blocked', 'account is blocked', 'ip address is blocked')),
+            ('rate-limited', ('rate limit', 'too many requests')),
+            ('forbidden', ('forbidden',)),
+        )
+        reason = next((name for name, needles in patterns if any(needle in clues for needle in needles)), 'unknown')
+        return ['format='+fmt, 'reason='+reason]
+    except Exception:
+        return ['format=unavailable', 'reason=unknown']
+
+
 def oauth_diagnostic(stage, exc):
-    """Emit only a fixed stage, exception type and numeric error codes.
+    """Emit a fixed stage, exception type, numeric codes and fixed reason labels.
     Never log exception messages, URLs, user names, tokens or response bodies.
     """
     fields = ['WikiReview OAuth diagnostic', 'stage='+stage, 'error='+type(exc).__name__]
     if isinstance(exc, HTTPError):
         fields.append('http='+str(int(exc.code)))
+        if stage in ('token-exchange', 'profile-fetch'):
+            fields.extend(oauth_http_reason(exc))
     elif isinstance(exc, URLError):
         fields.append('network='+type(exc.reason).__name__)
         errno = getattr(exc.reason, 'errno', None)
