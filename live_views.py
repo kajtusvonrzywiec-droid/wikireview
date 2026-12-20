@@ -61,7 +61,7 @@ def rows(a,b):
             out.append({'old':l,'new':r,'old_line':i+n+1 if x is not None else None,'new_line':k+n+1 if y is not None else None,'changed':x!=y})
     return out
 
-COMPARE_VERSION=1
+COMPARE_VERSION=2
 
 def verify_public(p,fetch):
     # SHA1 is absent/hidden for inaccessible text; fail closed on missing revisions.
@@ -83,12 +83,14 @@ def compare(p,fetch,mode='both'):
         out['rows']=rows(texts[ids[0]],texts[ids[1]])
     if mode in ('both','visual'):
         if mode=='visual':verify_public(p,fetch)
-        visual=[]
+        visual=[];html_versions=[]
         for rid in ids:
             parsed=fetch({'action':'parse','oldid':rid,'prop':'text|revid','disableeditsection':1}).get('parse',{})
             if parsed.get('pageid')!=p['pageid'] or parsed.get('revid')!=rid or not isinstance(parsed.get('text'),str):raise ValueError('API nie zwróciło oczekiwanej wersji artykułu.')
-            _,t=rendered(parsed['text']);visual.append(t)
+            html_versions.append(parsed['text']);_,t=rendered(parsed['text']);visual.append(t)
         out['visual_rows']=rows(*visual)
+        from rich_views import rich_compare
+        out['visual_blocks']=rich_compare(*html_versions)
     return out
 
 def fetch_chain(p,fetch):

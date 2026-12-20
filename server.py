@@ -23,7 +23,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 
 def oauth_json(path,form=None,token=None):
-    headers={'User-Agent':'WikiReviewPL/0.3.21 ('+os.environ.get('WIKIREVIEW_CONTACT','local test')+')','Accept':'application/json'}
+    headers={'User-Agent':'WikiReviewPL/0.3.22 ('+os.environ.get('WIKIREVIEW_CONTACT','local test')+')','Accept':'application/json'}
     if token:headers['Authorization']='Bearer '+token
     data=urlencode(form).encode() if form is not None else None
     if data is not None:headers['Content-Type']='application/x-www-form-urlencoded'
@@ -218,7 +218,7 @@ class Web:
         def reply(body,status='200 OK',typ='application/json; charset=utf-8'):
             if isinstance(body,dict):body=json.dumps(body,ensure_ascii=False).encode()
             if isinstance(body,str):body=body.encode()
-            start(status,[('Content-Type',typ),('Content-Length',str(len(body))),('Cache-Control','no-store'),('X-Content-Type-Options','nosniff'),('Referrer-Policy','no-referrer'),('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"),*extra]);return [body]
+            start(status,[('Content-Type',typ),('Content-Length',str(len(body))),('Cache-Control','no-store'),('X-Content-Type-Options','nosniff'),('Referrer-Policy','no-referrer'),('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://upload.wikimedia.org; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"),*extra]);return [body]
         def redirect(url):extra.append(('Location',url));return reply(b'','303 See Other')
         def fail(msg,status='400 Bad Request'):return reply({'error':msg},status)
         def read():
@@ -264,9 +264,14 @@ class Web:
                 with self.lock:self.sessions[new]={'name':name,'uid':uid,'csrf':secrets.token_urlsafe(32),'until':t+28800,'checked':t,'editor':is_editor,'skips':{}}
                 extra.append(('Set-Cookie',self.cookie(new)));return redirect('/')
             if not session or 'uid' not in session:
-                if path in ('/','/my-help','/new','/later','/my-reports') and method=='GET':return reply('<!doctype html><html lang="pl"><meta charset="utf-8"><title>WikiReview PL</title><link rel="stylesheet" href="/style.css"><main><h1>WikiReview PL 0.3.21 — pilotaż</h1><p>Logowanie tylko dla zaproszonych uczestników. Operacje na zgłoszeniach tylko dla redaktorów. Nie edytujemy Wikipedii.</p><p><a href="/login">Zaloguj przez Wikimedia</a></p><p><a href="/privacy">Prywatność</a> · <a href="/about">O WikiReview</a> · <a href="https://wikitech.wikimedia.org/wiki/Wikitech:Cloud_Services_End_User_Terms_of_use">Warunki Wikimedia Cloud Services</a></p></main>',typ='text/html; charset=utf-8')
+                if path in ('/','/my-help','/new','/later','/my-reports') and method=='GET':return reply('<!doctype html><html lang="pl"><meta charset="utf-8"><title>WikiReview PL</title><link rel="stylesheet" href="/style.css"><main><h1>WikiReview PL 0.3.22 – pilotaż</h1><p>Logowanie tylko dla zaproszonych uczestników. Operacje na zgłoszeniach tylko dla redaktorów. Nie edytujemy Wikipedii.</p><p><a href="/login">Zaloguj przez Wikimedia</a></p><p><a href="/privacy">Prywatność</a> · <a href="/about">O WikiReview</a> · <a href="https://wikitech.wikimedia.org/wiki/Wikitech:Cloud_Services_End_User_Terms_of_use">Warunki Wikimedia Cloud Services</a></p></main>',typ='text/html; charset=utf-8')
                 if path not in ('/style.css','/privacy','/privacy.js','/about','/about.js'):return fail('Zaloguj się przez Wikimedia.','401 Unauthorized')
-            if method=='GET' and path=='/about':return reply((ROOT/'templates/about.html').read_bytes(),typ='text/html; charset=utf-8')
+            if method=='GET' and path=='/about':
+                html=(ROOT/'templates/about.html').read_text(encoding='utf-8')
+                if not session or 'uid' not in session:
+                    html=re.sub(r'<!-- WR_AUTH_NAV_START -->.*?<!-- WR_AUTH_NAV_END -->','',html,flags=re.S)
+                    html=html.replace('<!-- WR_LOGIN_NAV -->','<a href="/login">Zaloguj przez Wikimedia</a>')
+                return reply(html,typ='text/html; charset=utf-8')
             if method=='GET' and path=='/about.js':return reply((ROOT/'static/about.js').read_bytes(),typ='text/javascript; charset=utf-8')
             if method=='GET' and path=='/privacy':return reply((ROOT/'templates/privacy.html').read_bytes(),typ='text/html; charset=utf-8')
             if method=='GET' and path=='/privacy.js':return reply((ROOT/'static/privacy.js').read_bytes(),typ='text/javascript; charset=utf-8')

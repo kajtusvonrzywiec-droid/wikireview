@@ -52,9 +52,34 @@ def as_wikicode(text):
         elif i==0:lines[i]="\'\'\'"+line+"\'\'\'"
     return '\n'.join(lines)
 
+# A deliberately fictional table to exercise the renderer; no real article data.
+TEXTS[100] = tuple(text + '\n\nDane szkoleniowe\n{| class="wikitable"\n! Parametr !! Wartość\n|-\n| Linie demo || ' + value + '\n|}' for text,value in zip(TEXTS[100],('2','3')))
+
+def demo_rich(old,new):
+    from html import escape
+    from rich_views import rich_compare
+    def html(text):
+        chunks=[]; in_table=False
+        for line in text.splitlines():
+            if line.startswith('{|'):
+                chunks.append('<table class="wikitable">');in_table=True
+            elif in_table and line.startswith('|}'):
+                chunks.append('</table>');in_table=False
+            elif in_table and line.startswith('!'):
+                chunks.append('<tr>'+''.join('<th>'+escape(x.strip())+'</th>' for x in line[1:].split('!!'))+'</tr>')
+            elif in_table and line.startswith('|-'):
+                continue
+            elif in_table and line.startswith('|'):
+                chunks.append('<tr>'+''.join('<td>'+escape(x.strip())+'</td>' for x in line[1:].split('||'))+'</tr>')
+            elif line:
+                chunks.append('<p>'+escape(line)+'</p>')
+        if in_table:chunks.append('</table>')
+        return ''.join(chunks)
+    return rich_compare(html(old), html(new))
+
 def comparison(pageid):
     old,new=TEXTS[pageid]; a,b=as_wikicode(old),as_wikicode(new)
-    return {'old_text':a,'new_text':b,'rows':diff_rows(a,b),'visual_rows':diff_rows(old,new)}
+    return {'old_text':a,'new_text':b,'rows':diff_rows(a,b),'visual_rows':diff_rows(old,new),'visual_blocks':demo_rich(old,new)}
 
 
 def demo_steps(p,meta):
@@ -69,5 +94,5 @@ def demo_steps(p,meta):
     for i in range(count):
         a,b=texts[i:i+2];ac,bc=as_wikicode(a),as_wikicode(b)
         chain.append({'old':ids[i],'new':ids[i+1],'author':authors[i%len(authors)],'timestamp':(datetime.fromisoformat(p['since'].replace('Z','+00:00'))+timedelta(minutes=i)).isoformat(),'comment':'Fikcyjna edycja szkoleniowa '+str(i+1),'delta':len(bc.encode())-len(ac.encode())})
-        views.append({'rows':diff_rows(ac,bc),'visual_rows':diff_rows(a,b)})
+        views.append({'rows':diff_rows(ac,bc),'visual_rows':diff_rows(a,b),'visual_blocks':demo_rich(a,b)})
     return chain,views

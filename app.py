@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""WikiReview PL 0.3.21 – lokalny prototyp, Python 3.10+."""
+"""WikiReview PL 0.3.22 – lokalny prototyp, Python 3.10+."""
 import argparse
 import errno
 import http.client
@@ -100,7 +100,7 @@ def api(params):
     global API_NEXT
     query = {'action':'query','format':'json','formatversion':2,'maxlag':5,**params}
     if query['action'] not in ('query','parse'):raise ValueError('Tryb tylko do odczytu.')
-    agent = 'WikiReviewPL/0.3.21 (' + os.environ.get('WIKIREVIEW_CONTACT','https://pl.wikipedia.org/wiki/Wikipedia:Kawiarenka') + ')'
+    agent = 'WikiReviewPL/0.3.22 (' + os.environ.get('WIKIREVIEW_CONTACT','https://pl.wikipedia.org/wiki/Wikipedia:Kawiarenka') + ')'
     req = Request(API+'?'+urlencode(query),headers={'User-Agent':agent})
     # Serialise read requests and honour a shared cooldown, including concurrent views.
     with API_LOCK:
@@ -197,7 +197,9 @@ def demo_comparison(p):
     _,v=demo_range(p)
     def txt(view,side,key):return '\n'.join(''.join(x['text'] for x in row[side]) for row in view[key] if row[side+'_line'] is not None)
     a,b=txt(v[0],'old','rows'),txt(v[-1],'new','rows')
-    return {'old_text':a,'new_text':b,'rows':diff_rows(a,b),'visual_rows':diff_rows(txt(v[0],'old','visual_rows'),txt(v[-1],'new','visual_rows'))}
+    from demo_texts import demo_rich
+    old_visual,new_visual=txt(v[0],'old','visual_rows'),txt(v[-1],'new','visual_rows')
+    return {'old_text':a,'new_text':b,'rows':diff_rows(a,b),'visual_rows':diff_rows(old_visual,new_visual),'visual_blocks':demo_rich(old_visual,new_visual)}
 
 def demo_meta(p):
     original=next(x for x in DEMO if x['pageid']==p['pageid']);m=original_demo_meta(original)
@@ -959,7 +961,7 @@ def handler(service):
             body=json.dumps(data,ensure_ascii=False).encode() if isinstance(data,dict) else data
             METRICS.add('http_responses');METRICS.add('http_bytes',len(body))
             if status>=400:METRICS.add('http_errors')
-            self.send_response(status);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'");self.end_headers();self.wfile.write(body)
+            self.send_response(status);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer');self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://upload.wikimedia.org; base-uri 'none'; frame-ancestors 'none'");self.end_headers();self.wfile.write(body)
         def valid_host(self):return self.headers.get('Host','').split(':')[0] in ('localhost','127.0.0.1')
         def do_GET(self):
             if not self.valid_host():return self.send({'error':'Tylko localhost.'},403)
