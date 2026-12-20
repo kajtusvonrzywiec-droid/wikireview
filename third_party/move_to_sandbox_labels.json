@@ -1,0 +1,53 @@
+{
+  "title": "Przenieś do brudnopisu (move-to-sandbox 9.1)",
+  "source": "https://pl.wikipedia.org/w/index.php?title=MediaWiki:Gadget-move-to-sandbox.js&oldid=79985880",
+  "authors": "Beau, Wargo, Nux, Msz2001 i pozostali współtwórcy",
+  "history": [
+    "https://pl.wikipedia.org/w/index.php?title=MediaWiki:Gadget-move-to-sandbox.js&action=history"
+  ],
+  "changes": "Wyodrębniono dziesięć etykiet w oryginalnej kolejności; dodano identyfikatory WikiReview i zapisano jako JSON. Nie przeniesiono oryginalnych dłuższych komunikatów ani kodu gadżetu.",
+  "license": "CC-BY-SA-4.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "entries": [
+    [
+      "refs",
+      "Przypisy"
+    ],
+    [
+      "format",
+      "Formatowanie"
+    ],
+    [
+      "categories",
+      "Kategorie"
+    ],
+    [
+      "links",
+      "Linki"
+    ],
+    [
+      "ency",
+      "ENCY"
+    ],
+    [
+      "translation",
+      "Tłumacz"
+    ],
+    [
+      "expand",
+      "Rozbuduj"
+    ],
+    [
+      "style",
+      "Styl"
+    ],
+    [
+      "npov",
+      "NPOV"
+    ],
+    [
+      "ai",
+      "AI"
+    ]
+  ]
+}

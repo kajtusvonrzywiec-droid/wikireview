@@ -1,0 +1,34 @@
+{
+  "title": "AjaxQuickDelete — szybkie powody ekspresowego kasowania",
+  "source": "https://pl.wikipedia.org/w/index.php?title=MediaWiki:Gadget-AjaxQuickDelete.js&oldid=80882541",
+  "authors": "Ilmari Karonen, DieBuche, Lupo, Rillke, Lampak, Msz2001 i pozostali współtwórcy; szybkie powody EK inspirowane forkiem Krzysiek 123456789",
+  "history": [
+    "https://pl.wikipedia.org/w/index.php?title=MediaWiki:Gadget-AjaxQuickDelete.js&action=history",
+    "https://commons.wikimedia.org/w/index.php?title=MediaWiki:Gadget-AjaxQuickDelete.js&action=history"
+  ],
+  "changes": "Wyodrębniono dwadzieścia powodów EK bez zmian treści ani kolejności i zapisano je jako JSON. Nie przeniesiono kodu gadżetu.",
+  "license": "CC-BY-SA-4.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "entries": [
+    "bezsens",
+    "brudnopis",
+    "dane osobowe",
+    "hoax",
+    "moje",
+    "nieaktualne",
+    "nieency",
+    "npa",
+    "or",
+    "plik",
+    "powiązany artykuł zamieniono na przekierowanie",
+    "redir",
+    "reklama",
+    "substub",
+    "techniczne",
+    "test",
+    "translator",
+    "wandalizm",
+    "wygłup",
+    "zniesławienie"
+  ]
+}
