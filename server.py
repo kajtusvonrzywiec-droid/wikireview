@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """WSGI pilot: read-only Wikimedia API + authenticated WikiReview actions."""
-import os, json, time, secrets, hmac, html, threading, sys
+import os, json, time, secrets, hmac, html, threading, sys, base64
 import help_wr
 import draft_wr
 import collaboration_wr as collab
@@ -16,6 +16,7 @@ from similarity_wr import FILTERS as SIMILARITY_FILTERS
 from new_wr import FILTERS as NEW_HISTORY_FILTERS
 
 OAUTH='https://meta.wikimedia.org/w/rest.php/oauth2/'
+OAUTH_SCOPE='mwoauth-authonly'
 FIELDS=('search','category','exclude','depth','reason','min_age','size','min_skips','status','tags','quality','history','similarity','new_history')
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
@@ -50,6 +51,8 @@ def oauth_http_reason(exc):
             ('invalid-subject-scope', ('invalid subject scope',)),
             ('not-approved', ('not yet approved', 'not approved', 'pending approval')),
             ('insufficient-scope', ('insufficient_scope', 'insufficient scope', 'does not have the required scope')),
+            ('read-denied', ('rest-read-denied', 'readapidenied')),
+            ('permission-denied', ('rest-permission-denied',)),
             ('revoked-token', ('access token has been revoked', 'token has been revoked')),
             ('invalid-token', ('invalid_token', 'invalid access token', 'access token could not be verified')),
             ('invalid-grant', ('invalid_grant',)),
@@ -66,7 +69,35 @@ def oauth_http_reason(exc):
         return ['format=unavailable', 'reason=unknown']
 
 
-def oauth_diagnostic(stage, exc):
+def oauth_scope_hint(token):
+    """Report only a fixed scope label from an unverified JWT, for diagnostics.
+    This must never be used for authorization or profile identity.
+    """
+    try:
+        if not isinstance(token, str) or len(token)>32768:
+            return 'unknown'
+        parts=token.split('.')
+        if len(parts)!=3:
+            return 'unknown'
+        segment=parts[1]
+        if len(segment)>16384:
+            return 'unknown'
+        claims=json.loads(base64.urlsafe_b64decode(segment+'='*(-len(segment)%4)))
+        scopes=claims.get('scopes', claims.get('scope'))
+        if isinstance(scopes,str):
+            scopes=scopes.split()
+        if not isinstance(scopes,list) or not all(isinstance(v,str) for v in scopes):
+            return 'unknown'
+        if not scopes:
+            return 'empty'
+        if set(scopes) in ({OAUTH_SCOPE},{'authonly'}):
+            return 'authonly'
+        return 'other'
+    except Exception:
+        return 'unknown'
+
+
+def oauth_diagnostic(stage, exc, token=None):
     """Emit a fixed stage, exception type, numeric codes and fixed reason labels.
     Never log exception messages, URLs, user names, tokens or response bodies.
     """
@@ -75,6 +106,8 @@ def oauth_diagnostic(stage, exc):
         fields.append('http='+str(int(exc.code)))
         if stage in ('token-exchange', 'profile-fetch'):
             fields.extend(oauth_http_reason(exc))
+            if stage == 'profile-fetch':
+                fields.append('token_scope='+oauth_scope_hint(token))
     elif isinstance(exc, URLError):
         fields.append('network='+type(exc.reason).__name__)
         errno = getattr(exc.reason, 'errno', None)
@@ -130,6 +163,7 @@ class Web:
     def __call__(self,e,start):
         path=e.get('PATH_INFO',''); method=e.get('REQUEST_METHOD','GET');q=parse_qs(e.get('QUERY_STRING',''));extra=[]
         oauth_stage='callback-start'
+        token=None
         def reply(body,status='200 OK',typ='application/json; charset=utf-8'):
             if isinstance(body,dict):body=json.dumps(body,ensure_ascii=False).encode()
             if isinstance(body,str):body=body.encode()
@@ -155,7 +189,7 @@ class Web:
                     if len(self.sessions)>=2000:return fail('Zbyt wiele sesji. Spróbuj później.','503 Service Unavailable')
                     self.sessions.pop(sid,None);self.sessions[new]={'state':state,'until':t+600}
                 extra.append(('Set-Cookie',self.cookie(new)))
-                return redirect(OAUTH+'authorize?'+urlencode({'response_type':'code','client_id':self.client_id,'redirect_uri':self.origin+'/oauth/callback','state':state}))
+                return redirect(OAUTH+'authorize?'+urlencode({'response_type':'code','client_id':self.client_id,'redirect_uri':self.origin+'/oauth/callback','state':state,'scope':OAUTH_SCOPE}))
             if method=='GET' and path=='/oauth/callback':
                 with self.lock:
                     session=self.sessions.get(sid)
@@ -277,10 +311,10 @@ class Web:
             return fail('Nie znaleziono.','404 Not Found')
         except (ValueError,TypeError,KeyError) as exc:
             # OAuth errors never expose provider response or secrets.
-            if path=='/oauth/callback':oauth_diagnostic(oauth_stage,exc)
+            if path=='/oauth/callback':oauth_diagnostic(oauth_stage,exc,token)
             return fail('Nie udało się zalogować. Spróbuj ponownie.' if path.startswith('/oauth/') else (str(exc) if isinstance(exc,ValueError) else 'Nieprawidłowe dane żądania.'))
         except Exception as exc:
-            if path=='/oauth/callback':oauth_diagnostic(oauth_stage,exc)
+            if path=='/oauth/callback':oauth_diagnostic(oauth_stage,exc,token)
             return fail('Usługa chwilowo niedostępna. Spróbuj później.','503 Service Unavailable')
 
 def create_app():
