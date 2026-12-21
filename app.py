@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""WikiReview PL 0.3.24 – lokalny prototyp, Python 3.10+."""
+"""WikiReview PL 0.3.25 – lokalny prototyp, Python 3.10+."""
 import argparse
 import errno
 import http.client
@@ -11,7 +11,9 @@ import secrets
 import sqlite3
 import ssl
 import time
-from threading import Lock
+from threading import Lock,local
+from contextlib import contextmanager
+from comparison_cache_wr import ByteCache,RevisionCache,TTL as VIEW_TTL
 from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -75,6 +77,32 @@ def category(value):
 API_RETRIES = 3
 API_LOCK = Lock()
 API_NEXT = 0.0
+API_CONTEXT=local()
+API_PRIORITY_LOCK=Lock()
+API_FOREGROUND=0
+
+class PrefetchDeferred(Exception):pass
+
+@contextmanager
+def api_slot():
+    global API_FOREGROUND
+    background=getattr(API_CONTEXT,'background',False)
+    if background:
+        # Never queue an optional request behind interactive API work.
+        wait=API_NEXT-time.monotonic()
+        if wait>1.2:raise PrefetchDeferred()
+        if wait>0:time.sleep(wait)
+        with API_PRIORITY_LOCK:
+            if API_FOREGROUND or not API_LOCK.acquire(blocking=False):raise PrefetchDeferred()
+        try:yield
+        finally:API_LOCK.release()
+    else:
+        with API_PRIORITY_LOCK:API_FOREGROUND+=1
+        try:
+            with API_LOCK:yield
+        finally:
+            with API_PRIORITY_LOCK:API_FOREGROUND-=1
+
 
 
 def retry_after(headers):
@@ -100,18 +128,19 @@ def api(params):
     global API_NEXT
     query = {'action':'query','format':'json','formatversion':2,'maxlag':5,**params}
     if query['action'] not in ('query','parse'):raise ValueError('Tryb tylko do odczytu.')
-    agent = 'WikiReviewPL/0.3.24 (' + os.environ.get('WIKIREVIEW_CONTACT','https://pl.wikipedia.org/wiki/Wikipedia:Kawiarenka') + ')'
+    agent = 'WikiReviewPL/0.3.25 (' + os.environ.get('WIKIREVIEW_CONTACT','https://pl.wikipedia.org/wiki/Wikipedia:Kawiarenka') + ')'
     req = Request(API+'?'+urlencode(query),headers={'User-Agent':agent})
     # Serialise read requests and honour a shared cooldown, including concurrent views.
-    with API_LOCK:
-        for attempt in range(API_RETRIES+1):
+    with api_slot():
+        background=getattr(API_CONTEXT,'background',False)
+        for attempt in range(1 if background else API_RETRIES+1):
             wait = API_NEXT-time.monotonic()
             if wait>60: raise RuntimeError(f'API wymaga przerwy; ponów za co najmniej {int(wait+0.999)} s.')
             if wait>0: time.sleep(wait)
             try:
                 from performance_wr import METRICS
                 METRICS.add('api_requests')
-                with urlopen(req,timeout=30,context=tls_context()) as res:
+                with urlopen(req,timeout=8 if background else 30,context=tls_context()) as res:
                     delay = retry_after(getattr(res,'headers',None))
                     data = json.load(res)
             except (OSError, http.client.HTTPException) as exc:
@@ -126,7 +155,7 @@ def api(params):
                 if error.get('code') not in ('maxlag','ratelimited','readonly'): raise failure
             delay=max(delay,5*2**attempt)
             API_NEXT=time.monotonic()+delay
-            if attempt==API_RETRIES or delay>60:
+            if background or attempt==API_RETRIES or delay>60:
                 raise RuntimeError(f'API chwilowo niedostępne ({failure}). Ponów później; przerwa co najmniej {int(delay+0.999)} s.') from failure
             print(f'API: przerwane zapytanie lub chwilowe ograniczenie. Ponowienie {attempt+1}/{API_RETRIES} za {int(delay+0.999)} s.',flush=True)
 
@@ -408,9 +437,9 @@ class Store:
 
 class Service:
     def __init__(self,store,demo=False):
-        self.store=store; self.demo=demo; self.pages=[]; self.cache_at=0; self.limit=0; self.token=secrets.token_urlsafe(32); self.cat_cache={}; self.sizes={}; self.skip_tokens={}; self.skip_lock=Lock(); self.load_lock=Lock(); self.view_cache=OrderedDict(); self.chain_cache=OrderedDict(); self.view_lock=Lock(); self.meta_cache={}; self.author_cache=OrderedDict(); self.author_lock=Lock(); self.signal_lock=Lock(); self.signal_cache=OrderedDict(); self.catalog_cache=None; self.demo_action_lock=Lock(); self.history_cache=OrderedDict(); self.history_lock=Lock(); self.cache_times={}; self.cache_metrics={}; self.key_locks=[Lock() for _ in range(32)]; self.signal_key_locks=[Lock() for _ in range(32)]; self.similarity_cache=similarity_module.Cache()
+        self.store=store; self.demo=demo; self.pages=[]; self.cache_at=0; self.limit=0; self.token=secrets.token_urlsafe(32); self.cat_cache={}; self.sizes={}; self.skip_tokens={}; self.skip_lock=Lock(); self.load_lock=Lock(); self.view_cache=ByteCache(48*1024*1024);self.revision_cache=RevisionCache();self.prefetch_lock=Lock(); self.chain_cache=OrderedDict(); self.view_lock=Lock(); self.meta_cache={}; self.author_cache=OrderedDict(); self.author_lock=Lock(); self.signal_lock=Lock(); self.signal_cache=OrderedDict(); self.catalog_cache=None; self.demo_action_lock=Lock(); self.history_cache=OrderedDict(); self.history_lock=Lock(); self.cache_times={}; self.cache_metrics={}; self.key_locks=[Lock() for _ in range(32)]; self.signal_key_locks=[Lock() for _ in range(32)]; self.similarity_cache=similarity_module.Cache()
         self.new_pages=[];self.new_available=not getattr(self,'central',False);self.new_cache_at=0;self.new_limit=0;self.new_lock=Lock();self.new_history_cache=OrderedDict();self.new_history_lock=Lock()
-        self.presence=collab.Presence();self.structure_cache=structure_wr.Cache()
+        self.presence=collab.Presence();self.structure_cache=structure_wr.Cache();self.category_ancestors=collab.CategoryAncestors()
         if not getattr(self,'central',False):help_wr.init_local(store)
     def load(self,limit,refresh=False):
         with self.load_lock:
@@ -459,7 +488,8 @@ class Service:
         with self.history_lock:
             self.history_cache=OrderedDict((k,v) for k,v in self.history_cache.items() if k in keys)
         with self.view_lock:
-            self.view_cache=OrderedDict((k,v) for k,v in self.view_cache.items() if k[:3] in keys)
+            self.view_cache.retain(lambda k:k[:3] in keys)
+        self.revision_cache.drop_pages(set(invalidated))
         with self.signal_lock:
             self.signal_cache=OrderedDict((k,v) for k,v in self.signal_cache.items() if k[1:] in keys)
         self.meta_cache={k:v for k,v in self.meta_cache.items() if k in keys}
@@ -503,16 +533,15 @@ class Service:
             cache_key=(*key,'first-'+mode,1)
             with self.key_locks[hash(cache_key)%len(self.key_locks)]:
                 with self.view_lock:item=self.view_cache.get(cache_key)
-                if item and time.monotonic()-item[0]<(60 if p['kind']=='redirect' else 600):
+                if item and time.monotonic()-item[0]<(60 if p['kind']=='redirect' else VIEW_TTL):
                     try:new_wr.verify_public(p,api)
                     except Exception:
-                        with self.view_lock:self.view_cache.pop(cache_key,None)
-                        raise
+                        with self.view_lock:self.view_cache.retain(lambda k:k[0]!=p['pageid'])
+                        self.revision_cache.drop_pages({p['pageid']});raise
                     METRICS.add('view_hit');return item[1]
-                METRICS.add('view_miss');value=new_wr.view(p,api,False,mode)
+                METRICS.add('view_miss');value=new_wr.view(p,lambda params:self.revision_cache.fetch(p,api,params),False,mode)
                 with self.view_lock:
-                    if len(json.dumps(value,ensure_ascii=False).encode())<=4*1024*1024:self.view_cache[cache_key]=(time.monotonic(),value)
-                    while len(self.view_cache)>8:self.view_cache.popitem(last=False)
+                    self.view_cache[cache_key]=(time.monotonic(),value)
                 return value
         step=q.get('step',[None])[0]
         if step is not None:
@@ -530,23 +559,41 @@ class Service:
         with self.key_locks[hash(key)%len(self.key_locks)]:
             with self.view_lock:
                 item=self.view_cache.get(key)
-                if item and time.monotonic()-item[0]<600:
+                if item and time.monotonic()-item[0]<VIEW_TTL:
                     self.view_cache.move_to_end(key)
                 else:item=None
             if item is not None:
                 # Revalidate visibility before serving cached article text.
                 try:verify_public(p,api)
                 except Exception:
-                    with self.view_lock:self.view_cache.pop(key,None)
-                    raise
+                    with self.view_lock:self.view_cache.retain(lambda k:k[0]!=p['pageid'])
+                    self.revision_cache.drop_pages({p['pageid']});self.structure_cache.drop(key[:3]);raise
                 METRICS.add('view_hit');return item[1]
-            METRICS.add('view_miss');fetch=lambda params:self.structure_cache.pair_fetch(p,api,params)
+            METRICS.add('view_miss');fetch=lambda params:self.revision_cache.fetch(p,api,params)
             value=live_compare(p,fetch) if mode=='both' else live_compare(p,fetch,mode)
             with self.view_lock:
                 # Do not keep unusually large comparison results in memory cache.
-                if len(json.dumps(value,ensure_ascii=False).encode())<=4*1024*1024:self.view_cache[key]=(time.monotonic(),value)
-                while len(self.view_cache)>8:self.view_cache.popitem(last=False)
+                self.view_cache[key]=(time.monotonic(),value)
             return value
+    def prefetch(self,data):
+        """One opportunistic comparison per worker; no queued background backlog."""
+        if self.demo:return {'status':'skipped'}
+        if set(data)!={'pageid','rev','stable','mode'} or any(type(data[k]) is not int or data[k]<0 for k in ('pageid','rev','stable')) or data['mode'] not in ('visual','code'):raise ValueError('Nieprawidłowy podgląd.')
+        q={k:[str(v)] for k,v in data.items()};key,p=self.page_for(q)
+        from live_views import COMPARE_VERSION
+        mode=data['mode'];new=p.get('kind') in new_wr.KINDS
+        k=(*key,'first-'+mode,1) if new else (*key,mode,COMPARE_VERSION)
+        with self.view_lock:
+            if self.view_cache.fresh(k,60 if p.get('kind')=='redirect' else VIEW_TTL):return {'status':'ready'}
+        if not self.prefetch_lock.acquire(blocking=False):return {'status':'busy'}
+        try:
+            API_CONTEXT.background=True
+            self.view(q)
+            return {'status':'ready'}
+        except PrefetchDeferred:return {'status':'busy'}
+        except (ValueError,RuntimeError,OSError):return {'status':'skipped'}
+        finally:
+            API_CONTEXT.background=False;self.prefetch_lock.release()
     def similarity(self,q):
         _,p=self.page_for(q);cache=self.similarity_cache
         if not p['stable']:raise ValueError('Brak wersji przejrzanej.')
@@ -580,7 +627,7 @@ class Service:
                             try:current=similarity_module.changes(text('old'),text('new'))
                             except similarity_module.Limit:
                                 value={'status':'partial','complete':False,'checked':0,'match':None,'ids':[]};cache.put(p,value);return {k:v for k,v in value.items() if k!='ids'}
-                        value=similarity_module.analyze(p,history,lambda params:self.structure_cache.pair_fetch(p,api,params),current)
+                        value=similarity_module.analyze(p,history,lambda params:self.revision_cache.fetch(p,api,params),current)
                     cache.put(p,value)
                 finally:
                     METRICS.add('similarity_ms',round((time.perf_counter()-started)*1000,3));cache.work.release()
@@ -591,7 +638,7 @@ class Service:
         if not p['stable']:raise ValueError('Analiza porównawcza wymaga dwóch wersji.')
         def demo_text():
             view=demo_comparison(p);return view['old_text'],view['new_text']
-        return self.structure_cache.get(p,api,demo_text if self.demo else None)
+        return self.structure_cache.get(p,lambda params:self.revision_cache.fetch(p,api,params),demo_text if self.demo else None)
     def personal(self,q,uid,name):
         tab=q.get('tab',['reports'])[0];status=q.get('status',['all'])[0];page=int(q.get('page',['1'])[0])
         result=collab.own_reports(self.store,str(uid),name,tab,status,page,self.demo)
@@ -611,7 +658,7 @@ class Service:
             if row:
                 p=next((x for x in self.pages+self.new_pages if x['pageid']==row['pageid']),None)
                 if p:cats=p.get('categories',[])
-        return collab.suggested_users(self.store,str(uid),q.get('q',[''])[0],allowed,cats)
+        return collab.suggested_users(self.store,str(uid),q.get('q',[''])[0],allowed,cats,None if self.demo else lambda cats,wanted:self.category_ancestors.resolve(api,cats,wanted))
     def collaboration(self,data,uid,name,editor):
         uid=str(uid) if uid else ''
         if not uid:raise ValueError('Nieznane konto.')
@@ -635,11 +682,11 @@ class Service:
             return collab.set_expertise(self.store,uid,data.get('topics'))
         raise ValueError('Nieznana czynność.')
     def expertise_catalog(self,q):
-        prefix=q.get('prefix',[''])[0];parent=q.get('parent',[''])[0];cursor=q.get('cursor',[''])[0]
+        prefix=q.get('prefix',[''])[0];parent=q.get('parent',[''])[0];cursor=q.get('cursor',[''])[0];search=q.get('search',['0'])[0]=='1'
         if self.demo:
             cats=DEMO_TREE.get(parent,[]) if parent else sorted(set(DEMO_TREE)|{c for p in DEMO for c in p['categories']}|{c for cs in DEMO_TREE.values() for c in cs})
-            return {'categories':[c for c in cats if c.removeprefix('Kategoria:').casefold().startswith(prefix.casefold())],'next':''}
-        return collab.category_catalog(api,prefix,parent,cursor)
+            return {'categories':[c for c in cats if (prefix.casefold() in c.removeprefix('Kategoria:').casefold() if search else c.removeprefix('Kategoria:').casefold().startswith(prefix.casefold()))],'next':''}
+        return collab.category_catalog(api,prefix,parent,cursor,search)
     def tags_catalog(self):
         if self.demo:return {'tags':DEMO_TAGS}
         with self.signal_lock:

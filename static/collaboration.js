@@ -95,19 +95,20 @@ function laterButton(p){
 async function expertiseDialog(){
   if(!canReview()||busy)return;
   const dialog=el('dialog',null,'wr-dialog expertise-dialog');dialog.setAttribute('aria-label','Moje specjalizacje');
-  dialog.append(el('strong','Moje specjalizacje'),el('p','Wybierz obszary i dowolne kategorie Wikipedii. Zmiany zapisują się od razu; dopasowania kategorii są dokładne.','small muted'));
+  dialog.append(el('strong','Moje specjalizacje'),el('p','Wybierz dowolne kategorie Wikipedii. Wybrana kategoria obejmuje także jej podkategorie. Zmiany zapisują się od razu.','small muted'));
   const broad=el('details');broad.append(el('summary','Ogólne obszary zainteresowań'));const general=el('div',null,'expertise-grid');broad.append(general);
   const selectedDetails=el('details');const selectedSummary=el('summary','Wybrane kategorie');const selectedBox=el('div',null,'expertise-list');selectedDetails.append(selectedSummary,selectedBox);
-  const search=el('input');search.type='search';search.placeholder='Początek nazwy kategorii';search.setAttribute('aria-label','Szukaj kategorii Wikipedii');
+  const search=el('input');search.type='search';search.placeholder='Szukaj kategorii po nazwie';search.setAttribute('aria-label','Szukaj kategorii Wikipedii');
   const controls=el('div',null,'actions'),locationText=el('p','','small muted'),results=el('div',null,'expertise-list'),status=el('p','Wczytywanie…','small muted');
   const actions=el('div',null,'actions');actions.append(button('Zamknij',()=>dialog.close(),'primary'));
   dialog.append(broad,selectedDetails,controls,locationText,results,status,actions);
-  let picked=new Set(),topics=new Set(),parent='',prefix='',cursor='',backStack=[],loading=false,selectedLoading=false;
+  let picked=new Set(),topics=new Set(),selectedLoading=false,searchSeq=0;
   const displayName=title=>title.replace(/^Kategoria:/,'');
+  const roots=['Historia','Geografia','Kultura','Sztuka','Nauka','Technika','Sport','Społeczeństwo','Gospodarka','Polityka','Religia','Filozofia','Medycyna','Biologia','Transport','Literatura','Muzyka','Film','Edukacja','Prawo','Informatyka'];
   function drawSelected(){
     selectedSummary.textContent='Wybrane kategorie ('+picked.size+')';selectedBox.replaceChildren();
     if(!picked.size){selectedBox.append(el('p','Brak wybranych kategorii.','small muted'));return}
-    for(const title of [...picked].sort((a,b)=>a.localeCompare(b,'pl'))){const line=el('div',null,'expertise-row');line.append(el('span',displayName(title)),button('Usuń',async()=>{if(selectedLoading)return;await changeCategory(title,false)}));selectedBox.append(line)}
+    for(const title of [...picked].sort((a,b)=>a.localeCompare(b,'pl'))){const line=el('div',null,'expertise-row');line.append(el('span',displayName(title)),button('Usuń',async()=>{if(!selectedLoading)await changeCategory(title,false)}));selectedBox.append(line)}
   }
   async function changeCategory(title,enabled){
     if(selectedLoading)return;selectedLoading=true;status.textContent='Zapisywanie…';
@@ -115,20 +116,27 @@ async function expertiseDialog(){
     catch(e){status.textContent=e.message}
     finally{selectedLoading=false;if(dialog.open){drawSelected();for(const box of results.querySelectorAll('input[data-category]'))box.checked=picked.has(box.dataset.category)}}
   }
-  function showCategory(title){
-    const row=el('div',null,'expertise-row'),label=el('label',null,'check'),checkbox=el('input');checkbox.type='checkbox';checkbox.dataset.category=title;checkbox.checked=picked.has(title);
+  function showCategory(container,title,ancestors=new Set()){
+    const item=el('div'),row=el('div',null,'expertise-row'),label=el('label',null,'check'),checkbox=el('input');checkbox.type='checkbox';checkbox.dataset.category=title;checkbox.checked=picked.has(title);checkbox.title='Obejmuje również podkategorie';
     checkbox.onchange=async()=>{if(selectedLoading){checkbox.checked=picked.has(title);return}checkbox.disabled=true;await changeCategory(title,checkbox.checked);checkbox.checked=picked.has(title);checkbox.disabled=false};
-    label.append(checkbox,document.createTextNode(displayName(title)));row.append(label,button('Podkategorie ›',()=>{if(loading)return;backStack.push({parent,prefix});parent=title;prefix='';cursor='';browse(false)}));results.append(row)
+    const children=el('div',null,'category-branch');children.hidden=true;let loaded=false;
+    const branch=button('Rozwiń ›',()=>{children.hidden=!children.hidden;branch.textContent=children.hidden?'Rozwiń ›':'Zwiń ▾';branch.setAttribute('aria-expanded',String(!children.hidden));if(!children.hidden&&!loaded){loaded=true;loadBranch(children,title,'',new Set([...ancestors,title]))}});
+    branch.setAttribute('aria-expanded','false');if(ancestors.has(title)){branch.disabled=true;branch.textContent='Już wyżej w drzewie'}
+    label.append(checkbox,document.createTextNode(displayName(title)));row.append(label,branch);item.append(row,children);container.append(item)
   }
-  const more=button('Pokaż więcej',()=>browse(true)),back=button('← Wstecz',()=>{if(loading||!backStack.length)return;({parent,prefix}=backStack.pop());cursor='';search.value=prefix;browse(false)});
-  const find=button('Szukaj',()=>{if(loading)return;parent='';prefix=search.value.trim().replace(/^Kategoria:/i,'');cursor='';backStack=[];browse(false)});
-  controls.append(search,find,back,more);search.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();find.click()}});
-  async function browse(append){
-    if(loading||!dialog.open)return;loading=true;find.disabled=true;back.disabled=true;more.disabled=true;if(!append)results.replaceChildren();status.textContent='Pobieranie kategorii…';
-    try{const x=await request('/api/expertise-categories?'+new URLSearchParams({prefix,parent,cursor:append?cursor:'',actor:actor()}));if(!dialog.open)return;for(const title of x.categories)showCategory(title);cursor=x.next||'';locationText.textContent=parent?'Podkategorie: '+displayName(parent):prefix?'Kategorie zaczynające się od: '+prefix:'Wszystkie kategorie – alfabetycznie';status.textContent=x.categories.length?'':'Brak dalszych kategorii.'}
-    catch(e){status.textContent=e.message}
-    finally{loading=false;find.disabled=false;back.disabled=!backStack.length;more.disabled=!cursor}
+  async function loadBranch(container,parent,prefix,ancestors=new Set(),cursor='',ticket=null){
+    if(!dialog.open)return;const waiting=el('p','Pobieranie kategorii…','small muted');container.append(waiting);
+    try{
+      const x=await request('/api/expertise-categories?'+new URLSearchParams({prefix,parent,cursor,search:prefix?'1':'0',actor:actor()}));
+      if(!dialog.open||ticket!==null&&ticket!==searchSeq||!container.isConnected)return;
+      waiting.remove();for(const title of x.categories)showCategory(container,title,ancestors);
+      if(!x.categories.length&&!cursor)container.append(el('p','Brak kategorii.','small muted'));
+      if(x.next){const more=button('Pokaż więcej',()=>{more.remove();loadBranch(container,parent,prefix,ancestors,x.next,ticket)});container.append(more)}
+    }catch(e){waiting.remove();if(container.isConnected)container.append(el('p',e.message,'small muted'),button('Ponów',e=>{e.currentTarget.remove();loadBranch(container,parent,prefix,ancestors,cursor,ticket)}))}
   }
+  function tree(){searchSeq++;results.replaceChildren();locationText.textContent='Główne obszary tematyczne';for(const title of roots)showCategory(results,'Kategoria:'+title)}
+  const find=button('Szukaj',()=>{const prefix=search.value.trim().replace(/^Kategoria:/i,'');if(!prefix){tree();return}const ticket=++searchSeq;results.replaceChildren();locationText.textContent='Wyniki wyszukiwania: '+prefix;loadBranch(results,'',prefix,new Set(),'',ticket)});
+  controls.append(search,find,button('Drzewo kategorii',()=>{search.value='';tree()}));search.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();find.click()}});
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});document.body.append(dialog);dialog.showModal();
   try{
     const x=await request('/api/expertise?'+new URLSearchParams({actor:actor()}));if(!dialog.open)return;picked=new Set(x.categories||[]);topics=new Set(x.topics);drawSelected();
@@ -136,7 +144,7 @@ async function expertiseDialog(){
       const c=el('input');c.type='checkbox';c.checked=topics.has(id);const l=el('label',null,'check');l.append(c,document.createTextNode(title));
       c.onchange=async()=>{if(selectedLoading){c.checked=topics.has(id);return}selectedLoading=true;const next=new Set(topics);if(c.checked)next.add(id);else next.delete(id);c.disabled=true;try{await collabPost({action:'expertise',topics:[...next]});topics=next;status.textContent='Zapisano.'}catch(e){status.textContent=e.message;c.checked=topics.has(id)}finally{selectedLoading=false;c.disabled=false}};general.append(l);
     }
-    await browse(false)
+    tree()
   }catch(e){status.textContent=e.message}
 }
 const structuralLabels={references:'Przypisy',links:'Linki wewnętrzne',categories:'Kategorie',urls:'Adresy URL',templates:'Wywołania szablonów',infoboxes:'Infoboksy',headings:'Nagłówki',numbers:'Liczby',issue_templates:'Wybrane szablony problemów',prose:'Wiersze tekstu'};

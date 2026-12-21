@@ -39,3 +39,12 @@ assert.equal(richComparison(blocks,'full',1,2).children.length,6);
 assert.ok(flatten(richComparison(blocks,'fragments',1,2)).some(n=>n.classes.has('rich-fragment-new')));
 assert.ok(flatten(richComparison([blocks[0]],'fragments',1,2)).some(n=>n.classes.has('notice')));
 console.log('OK: DOM – tabela, oznaczanie zmian, bezpieczne elementy i adresy obrazów, wszystkie tryby.');
+const articleLink=richNode(value('a',['Kraków'],{href:'https://pl.wikipedia.org/wiki/Krak%C3%B3w'}),'new');
+assert.equal(articleLink.tag,'a');assert.equal(articleLink.target,'_blank');assert.equal(articleLink.rel,'noopener noreferrer');
+for(const href of ['javascript:evil()','https://pl.wikipedia.org.evil.example/wiki/A','https://pl.wikipedia.org/wiki/Special:Logout','https://pl.wikipedia.org/wiki/A?action=edit','https://pl.wikipedia.org@evil.example/wiki/A']){
+  assert.equal(richNode(value('a',['link'],{href}),'new').tag,'span');
+}
+context.pref=(key,d)=>d;
+assert.equal(vm.runInContext("preferredScope('visual')",context),'columns');
+assert.equal(vm.runInContext("preferredScope('code')",context),'fragments');
+console.log('OK: bezpieczne linki w nowej karcie i domyślny zakres widoku.');

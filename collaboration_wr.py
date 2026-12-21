@@ -96,23 +96,69 @@ def edit_expertise_category(store,uid,title,enabled):
         else:c.execute('DELETE FROM wr_expertise_categories WHERE uid=? AND category=?',(uid,title))
     return {'ok':True,'category':title,'enabled':enabled}
 
-def category_catalog(fetch,prefix='',parent='',cursor=''):
+def category_catalog(fetch,prefix='',parent='',cursor='',search=False):
     if not isinstance(prefix,str) or len(prefix)>255 or not isinstance(cursor,str) or len(cursor)>1024 or (parent and not valid_category(parent)):raise ValueError('Nieprawidłowe wyszukiwanie kategorii.')
-    key='cmcontinue' if parent else 'accontinue'
+    key='cmcontinue' if parent else 'sroffset' if search and prefix else 'accontinue'
     args={'list':'categorymembers','cmtitle':parent,'cmtype':'subcat','cmlimit':50} if parent else {'list':'allcategories','acprefix':prefix.replace(' ','_'),'aclimit':50}
-    if cursor:args.update({'continue':'-||',key:cursor})
+    if key=='sroffset':
+        # The namespace restriction is a separate API parameter, not user-provided syntax.
+        # Quote the search phrase to avoid accidental advanced search operators.
+        clean=prefix.replace('"',' ').replace('\\',' ').strip()
+        args={'list':'search','srnamespace':14,'srsearch':'intitle:"'+clean+'"','srlimit':50,'srprop':''}
+    if cursor:args.update({'continue':'-||',key:int(cursor) if key=='sroffset' else cursor})
     d=fetch(args);rows=d.get('query',{}).get(args['list'])
     if not isinstance(rows,list):raise ValueError('Nie można pobrać kategorii.')
-    if parent:titles=[r.get('title','') for r in rows]
+    if parent or key=='sroffset':titles=[r.get('title','') for r in rows]
     else:titles=['Kategoria:'+str(r.get('category',r.get('*',''))).replace('_',' ') for r in rows]
     return {'categories':list(dict.fromkeys(t for t in titles if valid_category(t))),'next':d.get('continue',{}).get(key,'')}
+
+class CategoryAncestors:
+    """Lazy reverse traversal: follow actual visible category parents, never expand
+    the whole descendant tree of a broad root. Cycles are handled per traversal.
+    A bounded request may be partial; cached parents let subsequent requests go further.
+    """
+    def __init__(self):
+        from collections import OrderedDict
+        self.parents=OrderedDict();self.lock=threading.Lock()
+    def resolve(self,fetch,categories,wanted,max_requests=8):
+        seen=set(categories);frontier=set(categories);wanted=set(wanted);requests=0
+        while frontier and not wanted<=seen:
+            missing=[];next_frontier=set()
+            with self.lock:
+                for title in sorted(frontier):
+                    item=self.parents.get(title)
+                    if item and time.monotonic()-item[0]<3600:
+                        self.parents.move_to_end(title);next_frontier.update(item[1])
+                    else:missing.append(title)
+            for i in range(0,len(missing),40):
+                batch=missing[i:i+40];found={title:set() for title in batch};cursor={}
+                while True:
+                    if requests>=max_requests:return seen|next_frontier|set().union(*found.values()),False
+                    requests+=1
+                    try:
+                        d=fetch({'prop':'categories','titles':'|'.join(batch),'clshow':'!hidden','cllimit':500,**cursor})
+                        if 'warnings' in d or 'error' in d:raise ValueError('Niepełne drzewo')
+                        for page in d['query']['pages']:
+                            title=page.get('title')
+                            if title in found:found[title].update(c['title'] for c in page.get('categories',[]) if valid_category(c.get('title')))
+                        new=d.get('continue',{})
+                        if not new:break
+                        if new==cursor:raise ValueError('Niepełne drzewo')
+                        cursor=new
+                    except Exception:return seen|next_frontier|set().union(*found.values()),False
+                with self.lock:
+                    for title,parents in found.items():
+                        self.parents[title]=(time.monotonic(),parents);self.parents.move_to_end(title);next_frontier.update(parents)
+                    while len(self.parents)>10000:self.parents.popitem(last=False)
+            frontier=next_frontier-seen;seen.update(frontier)
+        return seen,True
 
 def matched_topics(categories):
     # Prefix of a category word, no guesses about individual users or external requests.
     words=re.findall(r'[^\W\d_]+',' '.join(categories).casefold())
     return {key for key,(_,prefixes) in TOPICS.items() if any(w.startswith(p) for w in words for p in prefixes)}
 
-def suggested_users(store,uid,query='',allowed=None,categories=()):
+def suggested_users(store,uid,query='',allowed=None,categories=(),resolve=None):
     if not isinstance(query,str) or len(query)>80:raise ValueError('Nieprawidłowa nazwa użytkownika.')
     term=query.strip().lower().replace('!','!!').replace('%','!%').replace('_','!_')
     sql="SELECT u.uid,u.name,e.topics FROM help_users u LEFT JOIN wr_expertise e ON e.uid=u.uid WHERE u.editor=1 AND u.enabled=1 AND u.uid!=? AND LOWER(u.name) LIKE ? ESCAPE '!'"
@@ -123,14 +169,18 @@ def suggested_users(store,uid,query='',allowed=None,categories=()):
     wanted=matched_topics(categories)
     with store.db() as c:
         rows=[dict(r) for r in c.execute(sql+' ORDER BY u.name,u.uid',tuple(args))]
-        # Exact category matches supplement the legacy broad topics; no category tree expansion per request.
-        matches={}
+        # Load specializations of eligible candidates, then release the DB before API calls.
+        matches={};specified=[]
         from performance_wr import chunks
-        for batch in chunks(set(categories),100):
-            for row in c.execute('SELECT uid,category FROM wr_expertise_categories WHERE category IN ('+','.join('?' for _ in batch)+')',batch):
-                matches.setdefault(str(row['uid']),[]).append(row['category'].removeprefix('Kategoria:'))
+        for batch in chunks({str(row['uid']) for row in rows},100):
+            specified.extend(dict(row) for row in c.execute('SELECT uid,category FROM wr_expertise_categories WHERE uid IN ('+','.join('?' for _ in batch)+')',batch))
+    ancestors,complete=set(categories),True
+    if resolve and ancestors and specified:
+        ancestors,complete=resolve(ancestors,{r['category'] for r in specified})
+    for row in specified:
+        if row['category'] in ancestors:matches.setdefault(str(row['uid']),[]).append(row['category'].removeprefix('Kategoria:'))
     for r in rows:
-        keys=json.loads(r.pop('topics') or '[]');r['topics']=[TOPICS[k][0] for k in keys if k in TOPICS];r['matches']=[TOPICS[k][0] for k in keys if k in wanted]+sorted(matches.get(str(r['uid']),[]))
+        keys=json.loads(r.pop('topics') or '[]');r['topics']=[TOPICS[k][0] for k in keys if k in TOPICS];r['matches']=[TOPICS[k][0] for k in keys if k in wanted]+sorted(matches.get(str(r['uid']),[]));r['category_partial']=not complete
     rows.sort(key=lambda r:-len(r['matches']))
     return rows[:15]
 

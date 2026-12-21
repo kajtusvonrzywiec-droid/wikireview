@@ -98,6 +98,8 @@ def view(p,fetch,demo,mode):
         x=fetch({'action':'parse','oldid':p['rev'],'prop':'text|revid','disableeditsection':1}).get('parse',{})
         if x.get('pageid')!=p['pageid'] or x.get('revid')!=p['rev'] or not isinstance(x.get('text'),str):raise ValueError('Nie można odczytać wersji.')
         out['visual']=rendered(x['text'])[1]
+        from rich_views import parse_rich
+        out['visual_tree']=parse_rich(x['text'])
     return out
 
 def draft_title(title):return isinstance(title,str) and (title.startswith('Wikipedysta:') or title.startswith('Wikipedystka:') or title.startswith('Użytkownik:')) and '/' in title

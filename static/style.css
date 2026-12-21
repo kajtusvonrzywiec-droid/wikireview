@@ -115,20 +115,27 @@ a.stat-link{border:1px solid #a2a9b1;background:#fff;color:#202122;padding:6px 1
 .structure-panel .similarity-details{flex:none;padding:1px 3px;border:0;background:transparent;color:#36c;font-size:11px;white-space:nowrap}.dark .structure-panel .similarity-details{background:transparent;color:#9cbcff}.structure-result{min-width:0;flex:0 1 auto}
 .chart-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.5rem;margin:.75rem 0}.chart-summary>div{background:var(--surface,#f8f9fa);border:1px solid var(--border,#c8ccd1);border-radius:5px;padding:.6rem;display:flex;flex-direction:column;gap:.2rem}.chart-summary strong{font-size:1.3rem}.dark .chart-summary>div{background:#24272b}.chart-bar-wr{fill:#14836e}.chart-bar-other{fill:#3567be}.chart-date{font-size:10px;fill:currentColor}.chart-scroll{overflow:auto}.chart-scroll svg{min-width:660px;width:100%;height:auto}.privacy-table{border-collapse:collapse;width:100%}.privacy-table th,.privacy-table td{border-bottom:1px solid var(--border,#c8ccd1);padding:.5rem;text-align:left;vertical-align:top}.privacy-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}@media(max-width:620px){.chart-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
-/* 0.3.22: sticky review controls scoped to the currently expanded card. */
-#pages .article.expanded{overflow:visible}
-#pages .article.expanded>.article-sticky{position:sticky;top:0;z-index:5;background:#fff;box-shadow:0 2px 3px #0002;max-height:62vh;overflow-y:auto;overscroll-behavior-y:auto}
+/* Independent, viewport-sized panes; the card itself is not pinned. */
+#pages .article.expanded>.article-sticky{background:#fff;min-height:0}
 #pages .article-sticky .article-heading{background:#fff;border-radius:4px 4px 0 0}
 #pages .article-sticky .article-toolbar{padding-bottom:6px}
 #pages .article-content{border-top:0;padding-top:0}
 #pages .article-content>.comparison{margin-top:0}
+#pages .article.split-active{display:flex;flex-direction:column;height:calc(100vh - 24px);height:calc(100dvh - 24px);min-height:260px;overflow:hidden}
+#pages .article.split-active>.article-sticky{flex:0 0 var(--review-top,auto);max-height:var(--review-top,38%);min-height:55px;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+#pages .article.split-active>.article-content{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden;padding-top:0}
+#pages .article.split-active .comparison-scroll{flex:1;min-height:0;max-height:none;overflow:auto;margin-bottom:0}
+.article-splitter{height:12px;flex:none;background:#eaecf0;border-block:1px solid #a2a9b1;cursor:row-resize;touch-action:none;display:grid;place-items:center}
+.article-splitter:after{content:'';width:38px;height:4px;border-radius:3px;background:#72777d}
+.article-splitter:hover,.article-splitter:focus-visible{background:#c9dcf9;outline:2px solid #36c;outline-offset:-2px}
+.dark .article-splitter{background:#353a40}
 .comparison-toolbar{border:1px solid #c8ccd1;border-radius:4px;padding:7px 9px;margin-top:8px}
 .comparison-toolbar>p{margin:0 0 4px;font-size:12px}
 .comparison-toolbar .comparison-controls{margin:3px 0}
 .comparison-toolbar .comparison-scopes{padding:4px 0 0;margin-top:4px}
 .dark #pages .article.expanded>.article-sticky,.dark #pages .article-sticky .article-heading{background:#24272b}
-@media(max-height:650px){#pages .article.expanded>.article-sticky{max-height:46vh}}
-@media(max-width:700px){#pages .article.expanded>.article-sticky{max-height:48vh}}
+
+
 
 /* Read-only Wikimedia structure; no inline styles or external page CSS. */
 .rich-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
@@ -175,3 +182,5 @@ img.rich-change-old,img.rich-change-new{outline-width:3px}
 .expertise-row label{flex:1;min-width:0}.expertise-row button{white-space:nowrap;flex-shrink:0}.expertise-dialog .actions{justify-content:flex-start}.expertise-dialog input[type=search]{flex:1;min-width:150px}
 .sync-progress summary{cursor:pointer;font-weight:600}.sync-progress-row{margin:.5rem 0}.sync-progress-label{display:flex;justify-content:space-between;gap:1rem;font-size:13px}.sync-progress-row progress{display:block;width:100%;height:10px;accent-color:#36c}.sync-progress p{margin:5px 0}
 #account-name{font-size:13px;overflow-wrap:anywhere}
+
+a.rich-link{text-decoration-style:solid}.category-branch{margin-left:14px;border-left:1px solid #a2a9b1;padding-left:7px}.tag-group{grid-column:1/-1}.tag-group>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:4px}.tag-more{grid-column:1/-1;justify-self:start}

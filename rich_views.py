@@ -6,7 +6,7 @@ this parser. The client creates only allowlisted DOM nodes, never innerHTML.
 """
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urljoin
 import json
 import re
 
@@ -37,6 +37,23 @@ def photo_url(value):
     except ValueError: pass
     return ''
 
+def article_url(value):
+    """Allow only normal links to plwiki article paths, never edit/action URLs."""
+    if not isinstance(value,str) or not value or len(value)>2000 or any(ord(c)<32 or c=='\\' for c in value):return ''
+    if value.startswith('./'):value='/wiki/'+value[2:]
+    if value.startswith('//'):value='https:'+value
+    if value.startswith('/wiki/'):value=urljoin('https://pl.wikipedia.org',value)
+    try:
+        u=urlsplit(value)
+        if u.scheme=='https' and u.netloc=='pl.wikipedia.org' and u.path.startswith('/wiki/') and len(u.path)>6 and not u.query:
+            # Disallow special pages (including Logout), other action namespaces, and paths that normalize outside /wiki/.
+            from urllib.parse import unquote
+            title=unquote(u.path[6:]).replace('_',' ').strip()
+            if not title or any(x in ('.','..') for x in title.split('/')) or title.casefold().lstrip(':').startswith(('specjalna:','special:','mediawiki:')):return ''
+            return value
+    except ValueError:pass
+    return ''
+
 def attrs_for(tag, attrs):
     a = dict(attrs)
     out = {}
@@ -52,8 +69,9 @@ def attrs_for(tag, attrs):
             value=a.get(name) or ''
             if value.isascii() and value.isdigit() and len(value)<=4 and 0<int(value)<=4000: out[name]=int(value)
     if tag == 'a':
-        # The target is compared and displayed as metadata, not an active link.
+        # Retain the original target for detecting link changes. Only allow safe article links.
         out['target'] = (a.get('href') or '')[:2000]
+        if href:=article_url(a.get('href')):out['href']=href
     if tag == 'abbr': out['title'] = (a.get('title') or '')[:1000]
     return out
 
