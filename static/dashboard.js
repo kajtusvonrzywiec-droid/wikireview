@@ -47,3 +47,18 @@ function drawChart(root){
 function draw(){$('content').replaceChildren();if(help)drawHelp();else drawStats()}
 async function load(){$('status').textContent='Pobieranie danych…';$('refresh').disabled=true;try{const q=new URLSearchParams({queue:'all'});for(const k of ['actor','limit'])if(params.has(k))q.set(k,params.get(k));const res=await fetch('/api/dashboard?'+q);data=await res.json();if(!res.ok)throw Error(data.error||'Błąd połączenia');$('dashboard-help-count').textContent=Number.isInteger(data.my_help_count)?' ('+data.my_help_count+')':'';$('status').textContent=(data.demo?'Dane demonstracyjne.':data.full_queue?'Cała pobrana kolejka.':'Próbka kolejki.')+' Dane niezależne od osobistych filtrów.'+(data.snapshot_at?' Stan kolejki: '+stampPL(data.snapshot_at*1000):'');draw()}catch(e){$('status').textContent=e.message;$('content').replaceChildren()}finally{$('refresh').disabled=false}}
 $('title').textContent=help?'Gdzie potrzebna jest pomoc?':'Statystyki WikiReview';$('refresh').onclick=load;for(const id of ['other-stats','other-help','other-my-help','other-later','other-reports','other-about','new-link'])$(id).href+=(location.hash||'');try{document.body.classList.toggle('dark',localStorage.getItem('wr.pref.dark')==='1')}catch(e){}load();
+
+{
+  const badge=document.getElementById('requests-count');
+  const source=document.getElementById('dashboard-help-count');
+  if(badge&&source){
+    const update=()=>badge.textContent=source.textContent.trim()==='(0)'?'':source.textContent;
+    new MutationObserver(update).observe(source,{childList:true,subtree:true,characterData:true});
+    update();
+  }
+  const menus=[...document.querySelectorAll('.top-nav details')];
+  document.addEventListener('click',e=>menus.forEach(m=>{if(!m.contains(e.target))m.open=false}));
+  document.addEventListener('keydown',e=>{
+    if(e.key==='Escape')for(const m of menus)if(m.open){m.open=false;m.querySelector('summary').focus()}
+  });
+}

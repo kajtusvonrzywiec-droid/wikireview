@@ -24,7 +24,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):return None
 
 def oauth_json(path,form=None,token=None):
-    headers={'User-Agent':'WikiReviewPL/0.3.25 ('+os.environ.get('WIKIREVIEW_CONTACT','local test')+')','Accept':'application/json'}
+    headers={'User-Agent':'WikiReviewPL/0.4.1 ('+os.environ.get('WIKIREVIEW_CONTACT','local test')+')','Accept':'application/json'}
     if token:headers['Authorization']='Bearer '+token
     data=urlencode(form).encode() if form is not None else None
     if data is not None:headers['Content-Type']='application/x-www-form-urlencoded'
@@ -269,7 +269,7 @@ class Web:
                 new=self.sessions.create(uid,name,is_editor,time.time())
                 extra.append(('Set-Cookie',self.cookie(new)));return redirect('/')
             if not session or 'uid' not in session:
-                if path in ('/','/my-help','/new','/later','/my-reports') and method=='GET':return reply('<!doctype html><html lang="pl"><meta charset="utf-8"><title>WikiReview PL</title><link rel="stylesheet" href="/style.css"><main><h1>WikiReview PL 0.3.25 – pilotaż</h1><p>Logowanie tylko dla zaproszonych uczestników. Operacje na zgłoszeniach tylko dla redaktorów. Nie edytujemy Wikipedii.</p><p><a href="/login">Zaloguj przez Wikimedia</a></p><p><a href="/privacy">Prywatność</a> · <a href="/about">O WikiReview</a> · <a href="https://wikitech.wikimedia.org/wiki/Wikitech:Cloud_Services_End_User_Terms_of_use">Warunki Wikimedia Cloud Services</a></p></main>',typ='text/html; charset=utf-8')
+                if path in ('/','/my-help','/new','/later','/my-reports') and method=='GET':return reply('<!doctype html><html lang="pl"><meta charset="utf-8"><title>WikiReview PL</title><link rel="stylesheet" href="/style.css"><meta name="viewport" content="width=device-width, initial-scale=1"><main class="welcome"><strong>WikiReview PL · Pilotaż</strong><h1>Sprawdzaj zmiany razem z innymi redaktorami</h1><p>Znajdź edycje ze swojej dziedziny, zaznacz, co wymaga sprawdzenia, i poproś o drugą opinię.</p><p><a class="login-button" href="/login">Zaloguj przez Wikimedia</a></p><p>Pilotaż jest dostępny dla zaproszonych osób. Tylko redaktorzy mogą obsługiwać zgłoszenia. WikiReview nie edytuje Wikipedii.</p><hr><small>Wersja 0.4.1</small><p><a href="/privacy">Prywatność</a> · <a href="/about">O WikiReview</a> · <a href="https://wikitech.wikimedia.org/wiki/Wikitech:Cloud_Services_End_User_Terms_of_use">Warunki Wikimedia Cloud Services</a></p></main>',typ='text/html; charset=utf-8')
                 if path not in ('/style.css','/privacy','/privacy.js','/about','/about.js'):return fail('Zaloguj się przez Wikimedia.','401 Unauthorized')
             if method=='GET' and path=='/about':
                 html=(ROOT/'templates/about.html').read_text(encoding='utf-8')

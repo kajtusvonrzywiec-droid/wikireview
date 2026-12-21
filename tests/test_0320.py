@@ -20,7 +20,7 @@ class AboutAuthorTests(unittest.TestCase):
                         'Wykorzystane rozwiązania Wikipedii', 'Zgłaszanie do usunięcia',
                         'Współpraca', 'Prywatność'):
             self.assertIn(f'<h2>{heading}</h2>', html)
-        self.assertIn('PL · 0.3.25', html)
+        self.assertIn('PL · 0.4.1', html)
 
     def test_local_about(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""WikiReview PL 0.3.25 – lokalny prototyp, Python 3.10+."""
+"""WikiReview PL 0.4.1 – lokalny prototyp, Python 3.10+."""
 import argparse
 import errno
 import http.client
@@ -128,7 +128,7 @@ def api(params):
     global API_NEXT
     query = {'action':'query','format':'json','formatversion':2,'maxlag':5,**params}
     if query['action'] not in ('query','parse'):raise ValueError('Tryb tylko do odczytu.')
-    agent = 'WikiReviewPL/0.3.25 (' + os.environ.get('WIKIREVIEW_CONTACT','https://pl.wikipedia.org/wiki/Wikipedia:Kawiarenka') + ')'
+    agent = 'WikiReviewPL/0.4.1 (' + os.environ.get('WIKIREVIEW_CONTACT','https://pl.wikipedia.org/wiki/Wikipedia:Kawiarenka') + ')'
     req = Request(API+'?'+urlencode(query),headers={'User-Agent':agent})
     # Serialise read requests and honour a shared cooldown, including concurrent views.
     with api_slot():
